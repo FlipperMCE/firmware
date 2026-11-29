@@ -56,10 +56,14 @@ static void select_game(const char *requested_id) {
         gc_cardman_set_gameid(game_id, region);
 }
 
-bool gc_mmceman_serial_ready(void) {
+bool gc_mmceman_storage_idle(void) {
     return mmceman_cmd == 0 && gc_cardman_is_idle() && !gc_cardman_needs_update() &&
            !gc_mmceman_block_get_sd_mode() && gc_mmceman_block_idle() &&
-           !gc_mc_data_interface_write_occured() && !gc_dirty_activity && !input_is_any_down();
+           !gc_mc_data_interface_write_occured() && !gc_dirty_activity;
+}
+
+bool gc_mmceman_serial_ready(void) {
+    return gc_mmceman_storage_idle() && !input_is_any_down();
 }
 
 bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number) {

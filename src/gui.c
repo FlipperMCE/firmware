@@ -54,6 +54,7 @@ static lv_anim_t src_main_animation_template;
 static lv_obj_t *scr_main_info_lbl, *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl, *lbl_gc_card_restore, *lbl_gc_encoding,
     *lbl_gc_cardsize, *lbl_gc_game_id, *auto_off_lbl, *contrast_lbl, *vcomh_lbl, *lbl_scrn_flip, *lbl_show_info;
 static lv_obj_t *dim_lbl, *tap_lbl, *main_left_hint, *main_right_hint;
+static lv_obj_t *install_splash_lbl, *reset_splash_lbl;
 
 static struct {
     uint8_t value;
@@ -474,14 +475,22 @@ static void evt_screen_flip(lv_event_t *event) {
     lv_label_set_text(lbl_scrn_flip, !current ? "Yes" : "No");
     lv_event_stop_bubbling(event);
 }
-/**
 static void evt_do_splash_install(lv_event_t *event) {
-    if (splash_load_sd()) {
-        splash_install();
-    }
+    const char *status = "Busy";
+    if (gc_mmceman_storage_idle())
+        status = splash_install() ? "Done" : "Failed";
+    lv_label_set_text(install_splash_lbl, status);
     lv_event_stop_bubbling(event);
 }
-*/
+
+static void evt_reset_splash(lv_event_t *event) {
+    const char *status = "Busy";
+    if (gc_mmceman_storage_idle())
+        status = splash_reset_default() ? "Done" : "Failed";
+    lv_label_set_text(reset_splash_lbl, status);
+    ui_menu_go_back(menu);
+    lv_event_stop_bubbling(event);
+}
 
 static void evt_show_info(lv_event_t *event) {
     bool current = settings_get_show_info();
@@ -710,6 +719,16 @@ static void create_menu_screen(void) {
         }
     }
 
+    lv_obj_t *reset_splash_page = ui_menu_subpage_create(menu, "Reset Splash?");
+    {
+        cont = ui_menu_cont_create_nav(reset_splash_page);
+        ui_label_create_grow(cont, "Cancel");
+        lv_obj_add_event_cb(cont, evt_go_back, LV_EVENT_CLICKED, NULL);
+        cont = ui_menu_cont_create_nav(reset_splash_page);
+        ui_label_create_grow(cont, "Yes, reset");
+        lv_obj_add_event_cb(cont, evt_reset_splash, LV_EVENT_CLICKED, NULL);
+    }
+
     /* display config */
     lv_obj_t *display_page = ui_menu_subpage_create(menu, "Display");
     {
@@ -741,6 +760,16 @@ static void create_menu_screen(void) {
         ui_label_create_grow(cont, "Flip");
         lbl_scrn_flip = ui_label_create(cont, settings_get_display_flipped() ? " Yes" : " No");
         lv_obj_add_event_cb(cont, evt_screen_flip, LV_EVENT_CLICKED, NULL);
+
+        cont = ui_menu_cont_create_nav(display_page);
+        ui_label_create_grow(cont, "Install Splash");
+        install_splash_lbl = ui_label_create(cont, "");
+        lv_obj_add_event_cb(cont, evt_do_splash_install, LV_EVENT_CLICKED, NULL);
+
+        cont = ui_menu_cont_create_nav(display_page);
+        ui_label_create_grow(cont, "Reset Splash");
+        reset_splash_lbl = ui_label_create(cont, ">");
+        ui_menu_set_load_page_event(menu, cont, reset_splash_page);
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Show Info");

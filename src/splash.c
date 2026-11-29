@@ -2,8 +2,12 @@
 #include "flashmap.h"
 #include <debug.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "hardware/regs/addressmap.h"
+#include "hardware/flash.h"
+#include "hardware/sync.h"
+#include "pico/multicore.h"
 #include "sd.h"
 #include "card_config.h"
 
@@ -276,25 +280,61 @@ bool splash_game_image_available = false;
 
 
 void splash_init(void) {
-    if (((uint8_t*)FLASH_OFF_SPLASH + XIP_BASE)[sizeof(splash_img)] == 0x00) {
-        // If the splash image is not set, copy the default image
-        memcpy(splash_img, (void *)FLASH_OFF_SPLASH + XIP_BASE, sizeof(splash_img));
-    }
+    const uint8_t *stored = (const uint8_t *)(XIP_BASE + FLASH_OFF_SPLASH);
+    if (stored[sizeof(splash_img)] == 0x00)
+        memcpy(splash_img, stored, sizeof(splash_img));
 }
 
-bool splash_load_sd(void) {
-    bool ret = false;
-    if (sd_exists("splash.bin")) {
-        int fd = sd_open("splash.bin", O_RDONLY);
-        sd_read(fd, (void *)splash_img, sizeof(splash_img));
-        sd_close(fd);
-        sd_remove("splash.bin");
-        DPRINTF("Splash image loaded from SD card.\n");
-        ret = true;
-    }
-    return ret;
+#define SPLASH_PROGRAM_SIZE \
+    ((sizeof(splash_img) + 1 + FLASH_PAGE_SIZE - 1) / FLASH_PAGE_SIZE * FLASH_PAGE_SIZE)
+
+_Static_assert(SPLASH_PROGRAM_SIZE <= FLASH_SECTOR_SIZE, "splash exceeds its reserved sector");
+_Static_assert(FLASH_OFF_SPLASH % FLASH_SECTOR_SIZE == 0 &&
+               FLASH_OFF_SPLASH + FLASH_SECTOR_SIZE <= FLASH_OFF_EEPROM,
+               "splash sector overlaps settings or is misaligned");
+
+static bool __not_in_flash_func(splash_write_flash)(const uint8_t *buf) {
+    if (!multicore_lockout_victim_is_initialized(1))
+        return false;
+    multicore_lockout_start_blocking();
+    uint32_t ints = save_and_disable_interrupts();
+    flash_range_erase(FLASH_OFF_SPLASH, FLASH_SECTOR_SIZE);
+    if (buf)
+        flash_range_program(FLASH_OFF_SPLASH, buf, SPLASH_PROGRAM_SIZE);
+    restore_interrupts(ints);
+    multicore_lockout_end_blocking();
+    return true;
 }
 
+bool splash_install(void) {
+    int fd = sd_open("splash.bin", O_RDONLY);
+    if (fd < 0)
+        return false;
+
+    uint8_t *buf = NULL;
+    if (sd_filesize64(fd) == sizeof(splash_img))
+        buf = calloc(1, SPLASH_PROGRAM_SIZE);
+    bool valid = buf && sd_read(fd, buf, sizeof(splash_img)) == sizeof(splash_img);
+    sd_close(fd);
+
+    bool installed = valid && splash_write_flash(buf) &&
+                     memcmp((const void *)(XIP_BASE + FLASH_OFF_SPLASH), buf, SPLASH_PROGRAM_SIZE) == 0;
+    free(buf);
+    if (!installed)
+        return false;
+
+    /* Leave the shared game-image buffer intact until boot reloads the splash. */
+    sd_remove("splash.bin");
+    DPRINTF("Splash image installed from SD card.\n");
+    return true;
+}
+
+bool splash_reset_default(void) {
+    const uint8_t *stored = (const uint8_t *)(XIP_BASE + FLASH_OFF_SPLASH);
+    if (stored[sizeof(splash_img)] != 0x00)
+        return true;
+    return splash_write_flash(NULL) && stored[sizeof(splash_img)] == 0xff;
+}
 
 void splash_update_current(const char* card_folder, const char* card_base, int chan_idx) {
     splash_game_image_available = card_config_read_image(splash_img, card_folder, card_base, chan_idx);
