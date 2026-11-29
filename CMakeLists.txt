@@ -14,6 +14,7 @@ set(CMAKE_CXX_STANDARD 17)
 add_compile_options(-Wall -Wextra -Wconversion)
 
 option(FLIPPERMCE_WITH_GUI   "Build FlipperMCE with GUI support" ON)
+option(FLIPPERMCE_OLED_DMA   "Use experimental DMA transfers for OLED frames" OFF)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
 
 # variants
@@ -129,6 +130,10 @@ if (FLIPPERMCE_WITH_GUI)
                     lvgl::lvgl
                 PRIVATE
                     ssd1306)
+    if (FLIPPERMCE_OLED_DMA)
+        target_compile_definitions(flippermce_common PRIVATE FLIPPERMCE_OLED_DMA=1)
+        target_link_libraries(flippermce_common PRIVATE hardware_dma)
+    endif()
 endif()
 
 if (FLIPPERMCE)
