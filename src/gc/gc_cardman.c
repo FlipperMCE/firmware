@@ -568,14 +568,15 @@ void gc_cardman_close(void) {
     memset(gc_available_segments, 0, sizeof(gc_available_segments));
 }
 
-void gc_cardman_set_channel(uint16_t chan_num) {
+bool gc_cardman_set_channel(uint16_t chan_num) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
-    if (chan_num != card_chan)
-        needs_update = true;
-    if (chan_num <= max_chan && chan_num >= CHAN_MIN) {
+    if (chan_num < CHAN_MIN || chan_num > max_chan)
+        return false;
+    if (chan_num != card_chan) {
         card_chan = chan_num;
+        needs_update = true;
     }
-    snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
+    return true;
 }
 
 void gc_cardman_next_channel(void) {
@@ -595,14 +596,17 @@ void gc_cardman_prev_channel(void) {
 }
 
 
-void gc_cardman_set_idx(uint16_t idx_num) {
-    if (idx_num != card_idx)
-        needs_update = true;
-    if ((idx_num >= IDX_MIN) && (idx_num < UINT16_MAX)) {
+bool gc_cardman_set_idx(uint16_t idx_num) {
+    if (idx_num < IDX_MIN || idx_num == UINT16_MAX)
+        return false;
+    if (idx_num != card_idx || cardman_state != GC_CM_STATE_NORMAL || card_chan != CHAN_MIN) {
         card_idx = idx_num;
         card_chan = CHAN_MIN;
+        cardman_state = GC_CM_STATE_NORMAL;
+        snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
+        needs_update = true;
     }
-    snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
+    return true;
 }
 
 void gc_cardman_next_idx(void) {

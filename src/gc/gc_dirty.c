@@ -125,6 +125,7 @@ void gc_dirty_task(void) {
 
             gc_dirty_lock();
             gc_dirty_mark(sector);
+            num_after = num_dirty;
             gc_dirty_unlock();
         }
     }

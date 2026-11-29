@@ -118,6 +118,29 @@ Practical notes
 - Keep names short — very long filenames may cause display or performance issues.
 - Store splash `.bin` files alongside that card's `CardX.ini` and save data in the same folder.
 
+### Display controls
+
+Press both buttons to open the menu. **Tap action** selects whether a short press changes the channel or the card. Holding either button changes the other one. Under **Display**, **Dim after** and **Auto off** have independent timers. A button press or a card write restores brightness. These preferences are stored on the device.
+
+### USB serial commands
+
+Open the USB CDC serial port and submit commands with Enter. Enable local echo in the terminal if you want to see what you type.
+
+```text
+help
+version
+status
+card next|prev|NUMBER
+channel next|prev|NUMBER
+game ID
+ls [PATH]
+stat PATH
+```
+
+Use a four-character GameCube ID with `game`, for example `game GZLE`. Card selection and filesystem inspection return busy while the device is switching cards, writing, or servicing console-side raw SD access. `ls` lists up to 16 entries. USB-debug builds also accept `reset bl` and `reset dev`. Holding either button during boot opens the firmware bootloader.
+
+The microSD filesystem can be unpartitioned or use MBR or GPT. FAT32 and exFAT are supported.
+
 ## Known issues
 
 ### wii will not recognize the card as memory card

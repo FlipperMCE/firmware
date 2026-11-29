@@ -173,6 +173,12 @@ extern "C" int sd_filesize(int fd) {
     return files[fd].fileSize();
 }
 
+extern "C" uint64_t sd_filesize64(int fd) {
+    if (fd < 0 || fd >= NUM_FILES || !files[fd].isOpen())
+        return 0;
+    return files[fd].fileSize();
+}
+
 extern "C" int sd_rmdir(const char* path) {
     /* return 1 on error */
     return sd.rmdir(path) != true;
@@ -185,10 +191,10 @@ extern "C" int sd_remove(const char* path) {
 
 extern "C" int sd_iterate_dir(int dir, int it) {
     if (it == -1) {
-        for (it = 0; it < NUM_FILES; ++it)
-            if (!files[it].isOpen())
-                break;
+        for (it = 0; it < NUM_FILES && files[it].isOpen(); ++it) {}
     }
+    if (it < 0 || it >= NUM_FILES)
+        return -1;
     if (!files[it].openNext(&files[dir], O_RDONLY)) {
         it = -1;
     }

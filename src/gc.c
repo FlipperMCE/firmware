@@ -33,9 +33,10 @@ void gc_init(void) {
     gc_memory_card_enter();
 
     log(LOG_INFO, "DONE! (0 us)\n");
+#if WITH_GUI
     gui_init();
-
     gui_do_gc_card_switch();
+#endif
 }
 
 bool gc_task(void) {

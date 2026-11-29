@@ -12,12 +12,14 @@
 #include "mmceman/gc_mmceman_block_commands.h"
 #include "pico/time.h"
 #include "sd.h"
+#include "settings.h"
 
 #if WITH_GUI
 #include "gui.h"
 #endif
 
 #include "gc/gc_cardman.h"
+#include "gc/gc_dirty.h"
 
 #include "input.h"
 
@@ -44,6 +46,51 @@ volatile uint16_t mmceman_cnum;
 char mmceman_gameid[251] = {0x00};
 char mmceman_game_name[64] = {0x00};
 static uint64_t mmceman_switching_timeout = 0;
+
+static void select_game(const char *requested_id) {
+    const char *game_id;
+    const char *region;
+    game_db_update_game(requested_id);
+    game_db_get_current_id(&game_id, &region);
+    if (game_id && region)
+        gc_cardman_set_gameid(game_id, region);
+}
+
+bool gc_mmceman_serial_ready(void) {
+    return mmceman_cmd == 0 && gc_cardman_is_idle() && !gc_cardman_needs_update() &&
+           !gc_mmceman_block_get_sd_mode() && gc_mmceman_block_idle() &&
+           !gc_mc_data_interface_write_occured() && !gc_dirty_activity && !input_is_any_down();
+}
+
+bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number) {
+    if (mode > MMCEMAN_MODE_PREV || !gc_mmceman_serial_ready())
+        return false;
+    if (command == MMCEMAN_CMDS_SET_CARD) {
+        if (mode == MMCEMAN_MODE_NUM)
+            return gc_cardman_set_idx(number);
+        if (mode == MMCEMAN_MODE_NEXT)
+            gc_cardman_next_idx();
+        else
+            gc_cardman_prev_idx();
+    } else if (command == MMCEMAN_CMDS_SET_CHANNEL) {
+        if (mode == MMCEMAN_MODE_NUM)
+            return gc_cardman_set_channel(number);
+        if (mode == MMCEMAN_MODE_NEXT)
+            gc_cardman_next_channel();
+        else
+            gc_cardman_prev_channel();
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool gc_mmceman_serial_select_game(const char *game_id) {
+    if (!gc_mmceman_serial_ready() || !settings_get_gc_game_id())
+        return false;
+    select_game(game_id);
+    return true;
+}
 
 void gc_mmceman_task(void) {
     if ((mmceman_cmd != 0) && (!gc_mc_data_interface_write_occured())) {
@@ -74,21 +121,14 @@ void gc_mmceman_task(void) {
                 }
                 break;
 
-            case MMCEMAN_CMDS_SET_GAMEID:{
-                const char* game_id;
-                const char* region;
-                game_db_update_game(mmceman_gameid);
-                game_db_get_current_id(&game_id, &region);
-                log(LOG_INFO, "%s: game id %s\n", __func__, game_id);
-                gc_cardman_set_gameid(game_id, region);
-                log(LOG_INFO, "%s: set game id %s\n", __func__, game_id);
-            }
-            // intentional fallthrough, when game ID is set, game name will be updated later when the game name is received from the card
+            case MMCEMAN_CMDS_SET_GAMEID:
+                select_game(mmceman_gameid);
+                /* fall through */
             case MMCEMAN_CMDS_SET_GAMENAME: {
                 char game_name[64] = {0x00};
-                game_db_get_current_name(game_name);
+                game_db_get_current_name(game_name, sizeof(game_name));
                 if (!game_name[0] && mmceman_game_name[0]) {
-                    game_db_set_game_name((&mmceman_game_name));
+                    game_db_set_game_name(mmceman_game_name);
                     log(LOG_INFO, "%s: set game name %s\n", __func__, mmceman_game_name);
                 }
                 break;
@@ -98,7 +138,9 @@ void gc_mmceman_task(void) {
                 if (gc_mmceman_block_get_sd_mode()) {
                     gc_mc_data_interface_flush();
                     gc_cardman_set_sd_mode(true);
+#if WITH_GUI
                     gui_activate_sd_mode();
+#endif
                 } else {
                     const char* game_id;
                     const char* region;

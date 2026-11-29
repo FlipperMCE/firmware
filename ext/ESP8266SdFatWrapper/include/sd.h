@@ -42,6 +42,7 @@ int sd_seek(int fd, int32_t offset, int whence);
 uint32_t sd_tell(int fd);
 
 int sd_filesize(int fd);
+uint64_t sd_filesize64(int fd);
 int sd_mkdir(const char *path);
 int sd_exists(const char *path);
 

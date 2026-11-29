@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "config.h"
+#include "oled.h"
 #include "settings.h"
 #include "ssd1306.h"
 
@@ -9,16 +10,16 @@
 
 
 static ssd1306_t oled_disp = { .external_vcc = 0 };
-static int oled_init_done, have_oled;
+static bool oled_init_done, powered, dimmed;
 static uint64_t last_action_time_us;
 
-void oled_update_last_action_time() {
+void oled_update_last_action_time(void) {
     last_action_time_us = time_us_64();
 }
 
 int oled_init(void) {
     if (oled_init_done)
-        return have_oled;
+        return oled_disp.buffer != NULL;
     oled_init_done = 1;
 
     i2c_init(OLED_I2C_PERIPH, OLED_I2C_CLOCK);
@@ -28,20 +29,30 @@ int oled_init(void) {
     gpio_pull_up(OLED_I2C_SCL);
     oled_update_last_action_time();
 
-    have_oled = ssd1306_init(
+    powered = ssd1306_init(
         &oled_disp, DISPLAY_WIDTH, DISPLAY_HEIGHT, OLED_I2C_ADDR, OLED_I2C_PERIPH,
         settings_get_display_contrast(), settings_get_display_vcomh(), settings_get_display_flipped()
     );
 
-    return have_oled;
+    return powered;
 }
 
 void oled_clear(void) {
     ssd1306_clear(&oled_disp);
 }
 
-void oled_draw_pixel(int x, int y) {
-    ssd1306_draw_pixel(&oled_disp, (uint32_t)x, (uint32_t)y);
+void oled_write_pixels(int x, int y, int width, int height, const uint8_t *pixels) {
+    /* LVGL flush areas are clipped to the display. Preserve bits outside the area. */
+    for (int row = y; row < y + height; ++row) {
+        uint8_t *dst = oled_disp.buffer + (row / 8) * DISPLAY_WIDTH + x;
+        uint8_t mask = (uint8_t)(1u << (row % 8));
+        for (int col = 0; col < width; ++col) {
+            if (*pixels++)
+                dst[col] |= mask;
+            else
+                dst[col] &= (uint8_t)~mask;
+        }
+    }
 }
 
 void oled_show(void) {
@@ -49,11 +60,13 @@ void oled_show(void) {
 }
 
 void oled_set_contrast(uint8_t v) {
-    ssd1306_contrast(&oled_disp, v);
+    if (oled_disp.buffer && !dimmed)
+        ssd1306_contrast(&oled_disp, v);
 }
 
 void oled_set_vcomh(uint8_t v) {
-    ssd1306_set_vcomh(&oled_disp, v);
+    if (oled_disp.buffer && !dimmed)
+        ssd1306_set_vcomh(&oled_disp, v);
 }
 
 static int text_x, text_y;
@@ -72,7 +85,7 @@ static void draw_char(char c) {
     for (int y = 0; y < blit16_HEIGHT; ++y)
         for (int x = 0; x < blit16_WIDTH; ++x)
             if (g & (1 << (x + y * blit16_WIDTH)))
-                oled_draw_pixel(text_x + x, text_y + y);
+                ssd1306_draw_pixel(&oled_disp, (uint32_t)(text_x + x), (uint32_t)(text_y + y));
 
     text_x += blit16_WIDTH + 1;
     if (text_x >= DISPLAY_WIDTH) {
@@ -81,29 +94,28 @@ static void draw_char(char c) {
     }
 }
 
-void oled_draw_text(const char *s) {
+static void oled_draw_text(const char *s) {
     for (; *s; s++)
         draw_char(*s);
 }
 
+void oled_show_error(const char *message) {
+    if (!oled_init())
+        return;
+
+    ssd1306_contrast(&oled_disp, settings_get_display_contrast());
+    ssd1306_set_vcomh(&oled_disp, settings_get_display_vcomh());
+    if (!powered)
+        ssd1306_poweron(&oled_disp);
+    oled_clear();
+    text_x = text_y = 0;
+    oled_draw_text("FATAL ERROR\n\n");
+    oled_draw_text(message);
+    oled_show();
+}
+
 bool oled_is_powered_on(void) {
-    return have_oled;
-}
-
-static void oled_power_off(void) {
-    if (!oled_is_powered_on())
-        return;
-
-    ssd1306_poweroff(&oled_disp);
-    have_oled = 0;
-}
-
-static void oled_power_on(void) {
-    if (oled_is_powered_on())
-        return;
-
-    ssd1306_poweron(&oled_disp);
-    have_oled = 1;
+    return powered;
 }
 
 
@@ -112,16 +124,29 @@ void oled_flip(bool flip) {
 }
 
 void oled_task(void) {
-    uint8_t display_timeout = settings_get_display_timeout();
-    if (!display_timeout)
+    if (!oled_disp.buffer)
         return;
 
-    uint64_t now_us = time_us_64();
-    uint64_t diff_s = (now_us - last_action_time_us) / 1000000;
+    uint64_t idle_us = time_us_64() - last_action_time_us;
+    uint8_t display_timeout = settings_get_display_timeout();
+    if (display_timeout && idle_us >= (display_timeout + 1u) * 1000000u) {
+        if (powered) {
+            ssd1306_poweroff(&oled_disp);
+            powered = false;
+        }
+        return;
+    }
 
-    if (diff_s > display_timeout) {
-        oled_power_off();
-    } else {
-        oled_power_on();
+    uint8_t dim_timeout = settings_get_display_dim_timeout();
+    bool should_dim = dim_timeout && idle_us >= dim_timeout * 1000000u;
+    if (dimmed != should_dim) {
+        dimmed = should_dim;
+        ssd1306_contrast(&oled_disp, dimmed ? settings_get_display_contrast() / 5 : settings_get_display_contrast());
+        ssd1306_set_vcomh(&oled_disp, dimmed ? 0x00 : settings_get_display_vcomh());
+    }
+
+    if (!powered) {
+        ssd1306_poweron(&oled_disp);
+        powered = true;
     }
 }

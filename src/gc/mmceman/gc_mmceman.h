@@ -33,6 +33,11 @@ extern char mmceman_gameid[251];
 
 void gc_mmceman_task(void);
 
+/* Core 0 serial controls use the card manager without writing the EXI mailbox. */
+bool gc_mmceman_serial_ready(void);
+bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number);
+bool gc_mmceman_serial_select_game(const char *game_id);
+
 void gc_mmceman_set_cb(void (*cb)(void));
 
 bool gc_mmceman_set_gameid(const uint8_t* game_id);

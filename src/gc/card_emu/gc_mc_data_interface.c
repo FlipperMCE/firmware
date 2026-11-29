@@ -106,9 +106,10 @@ void __time_critical_func(gc_mc_data_interface_write_mc)(uint32_t addr, void *bu
 }
 
 void gc_mc_data_interface_flush(void) {
-    while (gc_dirty_activity > 0) {
+    /* The previous task may predate the last write accepted before card exit. */
+    do {
         gc_mc_data_interface_task();
-    }
+    } while (gc_dirty_activity > 0);
 }
 
 void __time_critical_func(gc_mc_data_interface_erase)(uint32_t page) {

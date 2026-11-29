@@ -51,8 +51,14 @@ static lv_obj_t *g_navbar, *g_progress_bar, *g_progress_text, *g_activity_frame;
 static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu, *menu, *main_page, *main_header, *scr_sd_mode;
 static lv_style_t style_inv, src_main_label_style;
 static lv_anim_t src_main_animation_template;
-static lv_obj_t *scr_main_info_lbl, *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl, *lbl_channel, *lbl_gc_card_restore, *lbl_gc_encoding,
+static lv_obj_t *scr_main_info_lbl, *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl, *lbl_gc_card_restore, *lbl_gc_encoding,
     *lbl_gc_cardsize, *lbl_gc_game_id, *auto_off_lbl, *contrast_lbl, *vcomh_lbl, *lbl_scrn_flip, *lbl_show_info;
+static lv_obj_t *dim_lbl, *tap_lbl, *main_left_hint, *main_right_hint;
+
+static struct {
+    uint8_t value;
+    lv_obj_t *selection_lbl;
+} dim_options[4];
 
 static struct {
     uint8_t value;
@@ -188,18 +194,11 @@ static void update_bar(void) {
 }
 
 static void flush_cb(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_t *color_p) {
+    _Static_assert(sizeof(lv_color_t) == 1, "OLED flush expects one byte per pixel");
     if (have_oled) {
-        oled_clear();
-
-        for (int y = area->y1; y <= area->y2; y++) {
-            for (int x = area->x1; x <= area->x2; x++) {
-                if (color_p->full)
-                    oled_draw_pixel(x, y);
-                color_p++;
-            }
-        }
-
-        oled_show();
+        oled_write_pixels(area->x1, area->y1, lv_area_get_width(area), lv_area_get_height(area), (const uint8_t *)color_p);
+        if (lv_disp_flush_is_last(disp_drv))
+            oled_show();
     }
     lv_disp_flush_ready(disp_drv);
 }
@@ -297,6 +296,21 @@ static void ui_set_display_timeout(uint8_t display_timeout) {
     }
 }
 
+static void ui_set_display_dim(uint8_t timeout) {
+    char text[12];
+    for (size_t i = 0; i < ARRAY_SIZE(dim_options); i++) {
+        uint8_t value = dim_options[i].value;
+        if (value == timeout) {
+            if (value) snprintf(text, sizeof(text), "%us >", value);
+            else snprintf(text, sizeof(text), "Off >");
+            lv_label_set_text(dim_lbl, text);
+        }
+        if (value) snprintf(text, sizeof(text), "%c %us", value == timeout ? '>' : ' ', value);
+        else snprintf(text, sizeof(text), "%c Off", value == timeout ? '>' : ' ');
+        lv_label_set_text(dim_options[i].selection_lbl, text);
+    }
+}
+
 static void ui_set_display_contrast(uint8_t display_contrast) {
     char text[8];
 
@@ -337,7 +351,11 @@ static void ui_set_display_vcomh(uint8_t display_vcomh) {
 }
 
 static void evt_scr_main(lv_event_t *event) {
-    if (event->code == LV_EVENT_KEY) {
+    if (event->code == LV_EVENT_SCREEN_LOADED && event->current_target == scr_main) {
+        bool tap_card = settings_get_tap_switches_card();
+        lv_label_set_text(main_left_hint, tap_card ? "<Card" : "< Ch");
+        lv_label_set_text(main_right_hint, tap_card ? "Card>" : "Ch >");
+    } else if (event->code == LV_EVENT_KEY) {
         uint32_t key = lv_indev_get_key(lv_indev_get_act());
         log(LOG_INFO, "main screen got key %d\n", (int)key);
         if (key == INPUT_KEY_MENU) {
@@ -353,6 +371,14 @@ static void evt_scr_main(lv_event_t *event) {
             if (ui_state == UI_STATE_GAME_IMG) {
                 ui_state = UI_STATE_MAIN;
             } else {
+                if (event->current_target == scr_main && settings_get_tap_switches_card()) {
+                    switch (key) {
+                        case INPUT_KEY_PREV: key = INPUT_KEY_BACK; break;
+                        case INPUT_KEY_NEXT: key = INPUT_KEY_ENTER; break;
+                        case INPUT_KEY_BACK: key = INPUT_KEY_PREV; break;
+                        case INPUT_KEY_ENTER: key = INPUT_KEY_NEXT; break;
+                    }
+                }
                 switch (key) {
                     case INPUT_KEY_PREV: gc_mmceman_prev_ch(true); break;
                     case INPUT_KEY_NEXT: gc_mmceman_next_ch(true); break;
@@ -435,10 +461,6 @@ void evt_menu_page(lv_event_t *event) {
     }
 }
 
-static void update_main_header(void) {
-    lv_label_set_text(main_header, "GC Memory Card");
-}
-
 static void evt_go_back(lv_event_t *event) {
     ui_menu_go_back(menu);
     lv_event_stop_bubbling(event);
@@ -504,6 +526,19 @@ static void evt_set_gc_cardsize(lv_event_t *event) {
     ui_menu_go_back(menu);
 }
 
+static void evt_tap_action(lv_event_t *event) {
+    bool card = !settings_get_tap_switches_card();
+    settings_set_tap_switches_card(card);
+    lv_label_set_text(tap_lbl, card ? "Card" : "Channel");
+    lv_event_stop_bubbling(event);
+}
+
+static void evt_set_display_dim(lv_event_t *event) {
+    uint8_t timeout = (uint8_t)(intptr_t)event->user_data;
+    settings_set_display_dim_timeout(timeout);
+    ui_set_display_dim(timeout);
+}
+
 static void evt_set_display_timeout(lv_event_t *event) {
     uint8_t display_timeout = (uint8_t)event->user_data;
     settings_set_display_timeout(display_timeout);
@@ -524,79 +559,54 @@ static void evt_set_display_vcomh(lv_event_t *event) {
     ui_set_display_vcomh(display_vcomh);
 }
 
-static void create_main_screen(void) {
-    lv_obj_t *lbl;
+static lv_obj_t *ui_panel(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t width, lv_coord_t height) {
+    lv_obj_t *panel = lv_obj_create(parent);
+    lv_obj_remove_style_all(panel);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(panel, x, y);
+    lv_obj_set_size(panel, width, height);
+    lv_obj_set_style_border_width(panel, 1, 0);
+    lv_obj_set_style_border_color(panel, COLOR_FG, 0);
+    return panel;
+}
 
-    /* Main screen listing current memcard, status, etc */
+static lv_obj_t *ui_panel_label(lv_obj_t *panel, lv_coord_t y, const char *text) {
+    lv_obj_t *label = ui_label_create(panel, text);
+    lv_obj_set_width(label, LV_PCT(100));
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
+    return label;
+}
+
+static void create_main_screen(void) {
     scr_main = ui_scr_create();
     lv_obj_add_event_cb(scr_main, evt_scr_main, LV_EVENT_ALL, NULL);
-    main_header = ui_header_create(scr_main, "", true);
-    update_main_header();
-
-    scr_main_info_lbl = ui_label_create_at(scr_main, 0, 12, "");
-    lv_obj_set_style_text_align(scr_main_info_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    main_header = ui_header_create(scr_main, "GC Memory Card", true);
+    scr_main_info_lbl = ui_label_create_at(scr_main, 0, 0, "");
     lv_obj_set_align(scr_main_info_lbl, LV_ALIGN_TOP_MID);
+    /* The optional card information shares the header with the console name. */
+    lv_obj_add_style(scr_main_info_lbl, &style_inv, 0);
 
-    ui_label_create_at(scr_main, 0, 24, "Card");
-
-    scr_main_idx_lbl = ui_label_create_at(scr_main, 0, 24, "");
-    lv_obj_set_align(scr_main_idx_lbl, LV_ALIGN_TOP_RIGHT);
-    lv_obj_set_width(scr_main_idx_lbl, 11 * 8);  // 11 characters, assuming 8px monospace font
-    lv_obj_set_style_text_align(scr_main_idx_lbl, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-    lv_label_set_long_mode(scr_main_idx_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
-
+    lv_obj_t *card = ui_panel(scr_main, 1, 14, 85, 28);
+    lv_obj_t *channel = ui_panel(scr_main, 88, 14, 39, 28);
+    ui_panel_label(card, 3, "Card");
+    ui_panel_label(channel, 3, "Chan");
     lv_anim_init(&src_main_animation_template);
-    lv_anim_set_delay(&src_main_animation_template, 1000); /*Wait 1 second to start the first scroll*/
-    lv_anim_set_repeat_count(&src_main_animation_template, 0);
-
-    lv_obj_remove_style(scr_main_idx_lbl, &src_main_label_style, LV_STATE_DEFAULT);
+    lv_anim_set_delay(&src_main_animation_template, 1000);
     lv_style_init(&src_main_label_style);
-    lv_style_set_anim(&src_main_label_style, &src_main_animation_template);  //<
-    lv_obj_add_style(scr_main_idx_lbl, &src_main_label_style, LV_STATE_DEFAULT);
-
-    lbl_channel = ui_label_create_at(scr_main, 0, 32, "Channel");
-
-    scr_main_channel_lbl = ui_label_create_at(scr_main, 0, 32, "");
-    lv_obj_set_align(scr_main_channel_lbl, LV_ALIGN_TOP_RIGHT);
-
-    src_main_title_lbl = lv_label_create(scr_main);
-    lv_obj_set_align(src_main_title_lbl, LV_ALIGN_TOP_LEFT);
-    lv_obj_set_pos(src_main_title_lbl, 0, 40);
-    lv_label_set_text(src_main_title_lbl, "");
+    lv_style_set_anim(&src_main_label_style, &src_main_animation_template);
+    scr_main_idx_lbl = ui_panel_label(card, 14, "");
+    lv_label_set_long_mode(scr_main_idx_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_add_style(scr_main_idx_lbl, &src_main_label_style, 0);
+    scr_main_channel_lbl = ui_panel_label(channel, 14, "");
+    src_main_title_lbl = ui_label_create_at(scr_main, 2, 44, "");
     lv_label_set_long_mode(src_main_title_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_width(src_main_title_lbl, 128);
-
-    {
-        lv_anim_init(&src_main_animation_template);
-        lv_anim_set_delay(&src_main_animation_template, 1000); /*Wait 1 second to start the first scroll*/
-        lv_anim_set_repeat_count(&src_main_animation_template, 0);
-
-        /*Initialize the label style with the animation template*/
-        lv_style_init(&src_main_label_style);
-        lv_style_set_anim(&src_main_label_style, &src_main_animation_template);
-
-        lv_obj_add_style(src_main_title_lbl, &src_main_label_style, LV_STATE_DEFAULT);
-    }
-
-    lbl = lv_label_create(scr_main);
-    lv_obj_set_align(lbl, LV_ALIGN_BOTTOM_LEFT);
-    lv_obj_set_pos(lbl, 0, -2);
-    lv_label_set_text(lbl, "<");
-    lv_obj_add_style(lbl, &style_inv, 0);
-
-    lbl = lv_label_create(scr_main);
-    lv_obj_set_align(lbl, LV_ALIGN_BOTTOM_MID);
-    lv_obj_set_pos(lbl, 0, -2);
-    lv_label_set_text(lbl, "Menu");
-    lv_obj_set_width(lbl, 4 * 8 + 2);
-    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_add_style(lbl, &style_inv, 0);
-
-    lbl = lv_label_create(scr_main);
-    lv_obj_set_align(lbl, LV_ALIGN_BOTTOM_RIGHT);
-    lv_obj_set_pos(lbl, 0, -2);
-    lv_label_set_text(lbl, ">");
-    lv_obj_add_style(lbl, &style_inv, 0);
+    lv_obj_set_width(src_main_title_lbl, DISPLAY_WIDTH - 4);
+    lv_obj_add_style(src_main_title_lbl, &src_main_label_style, 0);
+    main_left_hint = ui_label_create_at(scr_main, 2, 54, "< Ch");
+    ui_label_create_at(scr_main, 48, 54, "Menu");
+    main_right_hint = ui_label_create(scr_main, "Ch >");
+    lv_obj_align(main_right_hint, LV_ALIGN_TOP_RIGHT, -2, 54);
 }
 
 static void create_cardswitch_screen(void) {
@@ -689,10 +699,26 @@ static void create_menu_screen(void) {
         }
     }
 
-    /* display config */
-    lv_obj_t *display_page = ui_menu_subpage_create(menu, NULL);
-    ui_header_create(display_page, "Display", false);
+    lv_obj_t *dim_page = ui_menu_subpage_create(menu, "Dim after");
     {
+        const uint8_t values[] = {0, 10, 20, 60};
+        for (size_t i = 0; i < ARRAY_SIZE(dim_options); i++) {
+            dim_options[i].value = values[i];
+            cont = ui_menu_cont_create_nav(dim_page);
+            dim_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
+            lv_obj_add_event_cb(cont, evt_set_display_dim, LV_EVENT_CLICKED, (void *)(intptr_t)values[i]);
+        }
+    }
+
+    /* display config */
+    lv_obj_t *display_page = ui_menu_subpage_create(menu, "Display");
+    {
+        cont = ui_menu_cont_create_nav(display_page);
+        ui_label_create_grow(cont, "Dim after");
+        dim_lbl = ui_label_create(cont, NULL);
+        ui_menu_set_load_page_event(menu, cont, dim_page);
+        ui_set_display_dim(settings_get_display_dim_timeout());
+
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Auto off");
         auto_off_lbl = ui_label_create(cont, NULL);
@@ -723,8 +749,7 @@ static void create_menu_screen(void) {
     }
 
     /* gc */
-    lv_obj_t *gc_page = ui_menu_subpage_create(menu, NULL);
-    ui_header_create(gc_page, "Card Settings", false);
+    lv_obj_t *gc_page = ui_menu_subpage_create(menu, "Card Settings");
     {
         /* cardsize submenu */
         lv_obj_t *cardsize_page = ui_menu_subpage_create(menu, "Default Size");
@@ -774,8 +799,7 @@ static void create_menu_screen(void) {
     }
 
     /* Info submenu */
-    lv_obj_t *info_page = ui_menu_subpage_create(menu, NULL);
-    ui_header_create(info_page, "Info", false);
+    lv_obj_t *info_page = ui_menu_subpage_create(menu, "Info");
     {
         sd_cid_t cid = sd_get_CID();
         char text[32];
@@ -816,9 +840,13 @@ static void create_menu_screen(void) {
     }
 
     /* Main menu */
-    main_page = ui_menu_subpage_create(menu, NULL);
-    ui_header_create(main_page, "Main Menu", false);
+    main_page = ui_menu_subpage_create(menu, "Main Menu");
     {
+        cont = ui_menu_cont_create_nav(main_page);
+        ui_label_create_grow(cont, "Tap action");
+        tap_lbl = ui_label_create(cont, settings_get_tap_switches_card() ? "Card" : "Channel");
+        lv_obj_add_event_cb(cont, evt_tap_action, LV_EVENT_CLICKED, NULL);
+
         cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Card Settings");
         ui_label_create(cont, ">");
@@ -947,8 +975,8 @@ void gui_init(void) {
         log(LOG_INFO, "lv_init done \n");
 
         static lv_disp_draw_buf_t disp_buf;
-        static lv_color_t buf_1[DISPLAY_WIDTH * DISPLAY_HEIGHT];
-        lv_disp_draw_buf_init(&disp_buf, buf_1, NULL, DISPLAY_WIDTH * DISPLAY_HEIGHT);
+        static lv_color_t buf_1[DISPLAY_WIDTH * 16];
+        lv_disp_draw_buf_init(&disp_buf, buf_1, NULL, DISPLAY_WIDTH * 16);
 
         static lv_disp_drv_t disp_drv;
         lv_disp_drv_init(&disp_drv);
@@ -956,7 +984,6 @@ void gui_init(void) {
         disp_drv.flush_cb = flush_cb;
         disp_drv.hor_res = DISPLAY_WIDTH;
         disp_drv.ver_res = DISPLAY_HEIGHT;
-        disp_drv.direct_mode = disp_drv.full_refresh = 1;
 
         lv_disp_t *disp;
         disp = lv_disp_drv_register(&disp_drv);
@@ -1043,6 +1070,8 @@ void gui_task(void) {
 
     gui_update_state();
 
+    if (gc_mc_data_interface_write_occured())
+        oled_update_last_action_time();
 
     if (ui_state == UI_STATE_MAIN) {
         static int displayed_card_idx = -1;
@@ -1081,7 +1110,7 @@ void gui_task(void) {
                                             sizeof(card_name));
 
             if (!card_name[0] && cardman_state == GC_CM_STATE_GAMEID) {
-                game_db_get_current_name(card_name);
+                game_db_get_current_name(card_name, sizeof(card_name));
             }
             if (!card_name[0] || cardman_state == GC_CM_STATE_NAMED) {
                 game_db_get_game_name(folder_name, card_name);
@@ -1099,10 +1128,12 @@ void gui_task(void) {
                     snprintf(info_text, sizeof(info_text), "%lu Blocks - %c",
                              blocks,
                              gc_cardman_get_card_enc() ? 'J' : 'W');
-                } else {
-
                 }
                 lv_label_set_text(scr_main_info_lbl, info_text);
+                if (info_text[0])
+                    lv_obj_add_flag(main_header, LV_OBJ_FLAG_HIDDEN);
+                else
+                    lv_obj_clear_flag(main_header, LV_OBJ_FLAG_HIDDEN);
 
             }
 

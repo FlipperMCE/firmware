@@ -42,6 +42,7 @@ add_subdirectory(database)
 # FlipperMCE Main Lib
 add_executable(${TARGET_NAME}
     src/main.c
+    src/serial_input.c
     src/gc.c
 
     src/game_db/game_db.c
@@ -143,11 +144,16 @@ set_property(TARGET ${TARGET_NAME} APPEND_STRING PROPERTY LINK_FLAGS "-Wl,--prin
 
 if(DEBUG_USB_UART)
     set(DEBUG_STARTUP_DELAY 0 CACHE STRING "Startup Delay for Debug Output")
-    if (NOT ${DEBUG_STARTUP_DELAY} MATCHES "[0-9]+")
+    if (NOT "${DEBUG_STARTUP_DELAY}" MATCHES "^[0-9]+$")
         message(FATAL_ERROR "Misconfigured Debug Startup Delay: ${DEBUG_STARTUP_DELAY}")
     endif()
-    target_compile_definitions(flippermce_common PUBLIC -DDEBUG_USB_UART -DMMCE_DEBUG -DPICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=${DEBUG_STARTUP_DELAY}*1000)
-    pico_enable_stdio_usb(${TARGET_NAME} 1)
+    target_compile_definitions(flippermce_common PUBLIC -DDEBUG_USB_UART -DMMCE_DEBUG)
+    target_compile_definitions(${TARGET_NAME} PRIVATE PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=${DEBUG_STARTUP_DELAY}*1000)
 else()
-    pico_enable_stdio_usb(${TARGET_NAME} 0)
+    # Release commands use CDC without the SDK's immediate reset shortcuts.
+    target_compile_definitions(${TARGET_NAME} PRIVATE
+        PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000
+        PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=0
+        PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=0)
 endif()
+pico_enable_stdio_usb(${TARGET_NAME} 1)

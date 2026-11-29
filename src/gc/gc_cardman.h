@@ -30,11 +30,11 @@ int gc_cardman_get_idx(void);
 int gc_cardman_get_channel(void);
 uint32_t gc_cardman_get_card_size(void);
 
-void gc_cardman_set_channel(uint16_t num);
+bool gc_cardman_set_channel(uint16_t num);
 void gc_cardman_next_channel(void);
 void gc_cardman_prev_channel(void);
 
-void gc_cardman_set_idx(uint16_t num);
+bool gc_cardman_set_idx(uint16_t num);
 void gc_cardman_next_idx(void);
 void gc_cardman_prev_idx(void);
 

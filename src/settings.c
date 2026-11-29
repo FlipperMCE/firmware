@@ -43,12 +43,18 @@ typedef struct {
 #define SETTINGS_GC_FLAGS_ENC              (0b0000100)  // Card Encoding Default is Japanese
 #define SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY (0b0000010)
 #define SETTINGS_SYS_FLAGS_SHOW_INFO       (0b0000100)
+#define SETTINGS_SYS_FLAGS_DIM_SHIFT       3u
+#define SETTINGS_SYS_FLAGS_DIM_MASK        (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
+#define SETTINGS_SYS_FLAGS_TAP_CARD        (1u << 5)
+#define SETTINGS_SYS_FLAGS_INI             (SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY | SETTINGS_SYS_FLAGS_SHOW_INFO)
 
 _Static_assert(sizeof(settings_t) == 48, "unexpected padding in the settings structure");
 
 static settings_t settings;
 static serialized_settings_t serialized_settings;
 static const char settings_path[] = "/.flippermce/settings.ini";
+/* Existing records have zero in these bits, which selects the default. */
+static const uint8_t display_dim_delays[] = {20, 0, 10, 60};
 
 static void settings_update_part(void *settings_ptr, uint32_t sz);
 static void settings_serialize(void);
@@ -120,7 +126,7 @@ static void settings_serialize(void) {
     // Only serialize if required
     if (serialized_settings.gc_cardsize == settings.gc_cardsize &&
         serialized_settings.gc_flags == settings.gc_flags &&
-        serialized_settings.sys_flags == settings.sys_flags) {
+        ((serialized_settings.sys_flags ^ settings.sys_flags) & SETTINGS_SYS_FLAGS_INI) == 0) {
         return;
     }
 
@@ -302,6 +308,11 @@ uint8_t settings_get_display_timeout() {
     return settings.display_timeout;
 }
 
+uint8_t settings_get_display_dim_timeout(void) {
+    unsigned index = (settings.sys_flags & SETTINGS_SYS_FLAGS_DIM_MASK) >> SETTINGS_SYS_FLAGS_DIM_SHIFT;
+    return display_dim_delays[index];
+}
+
 uint8_t settings_get_display_contrast() {
     return settings.display_contrast;
 }
@@ -318,9 +329,27 @@ bool settings_get_show_info() {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_SHOW_INFO);
 }
 
+bool settings_get_tap_switches_card(void) {
+    return (settings.sys_flags & SETTINGS_SYS_FLAGS_TAP_CARD) != 0;
+}
+
 void settings_set_display_timeout(uint8_t display_timeout) {
     settings.display_timeout = display_timeout;
     SETTINGS_UPDATE_FIELD(display_timeout);
+}
+
+void settings_set_display_dim_timeout(uint8_t timeout) {
+    if (timeout == settings_get_display_dim_timeout())
+        return;
+
+    for (unsigned index = 0; index < sizeof(display_dim_delays); ++index) {
+        if (display_dim_delays[index] == timeout) {
+            unsigned flags = settings.sys_flags & ~SETTINGS_SYS_FLAGS_DIM_MASK;
+            settings.sys_flags = (uint8_t)(flags | (index << SETTINGS_SYS_FLAGS_DIM_SHIFT));
+            SETTINGS_UPDATE_FIELD(sys_flags);
+            return;
+        }
+    }
 }
 
 void settings_set_display_contrast(uint8_t display_contrast) {
@@ -343,4 +372,11 @@ void settings_set_show_info(bool show) {
     if (show != settings_get_show_info())
         settings.sys_flags ^= SETTINGS_SYS_FLAGS_SHOW_INFO;
     SETTINGS_UPDATE_FIELD(sys_flags);
+}
+
+void settings_set_tap_switches_card(bool switches_card) {
+    if (switches_card != settings_get_tap_switches_card()) {
+        settings.sys_flags ^= SETTINGS_SYS_FLAGS_TAP_CARD;
+        SETTINGS_UPDATE_FIELD(sys_flags);
+    }
 }
