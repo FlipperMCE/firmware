@@ -49,12 +49,14 @@
 static uint64_t time_screen;
 
 /* Displays the line at the bottom for long pressing buttons */
-static lv_obj_t *g_navbar, *g_progress_bar, *g_progress_text, *g_activity_frame;
+static lv_obj_t *g_navbar, *g_write_indicator;
+static lv_obj_t *g_progress_heading, *g_progress_track, *g_progress_bar, *g_progress_pct, *g_progress_text;
 
-static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu, *menu, *main_page, *main_header, *scr_sd_mode;
+static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu, *menu, *main_page, *scr_sd_mode;
+static lv_obj_t *main_capacity;
 static lv_style_t style_inv, src_main_label_style;
 static lv_anim_t src_main_animation_template;
-static lv_obj_t *scr_main_info_lbl, *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl, *lbl_gc_card_restore, *lbl_gc_encoding,
+static lv_obj_t *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl, *lbl_gc_card_restore, *lbl_gc_encoding,
     *lbl_gc_cardsize, *lbl_gc_game_id, *auto_off_lbl, *contrast_lbl, *vcomh_lbl, *lbl_scrn_flip, *lbl_show_info;
 static lv_obj_t *dim_lbl, *tap_lbl, *main_left_hint, *main_right_hint;
 static lv_obj_t *install_splash_lbl, *reset_splash_lbl;
@@ -104,12 +106,91 @@ static enum {
 #endif
 } ui_state;
 static int current_progress;
+static int displayed_progress = -1;
 static bool refresh_gui;
 
 #define COLOR_FG lv_color_white()
 #define COLOR_BG lv_color_black()
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#define PROGRESS_WIDTH (DISPLAY_WIDTH - 10)
+
+enum { MAIN_HEADER_HEIGHT = 14, STATUS_ICON_HEIGHT = 12 };
+
+/* Large numerals share the normal font for any non-numeric text. */
+#define NUMBER(a, b, c, d, e, f, g) {a, a, b, b, c, c, d, d, e, e, f, f, g, g}
+static const uint8_t number_glyphs[][14] = {
+    NUMBER(0x3c, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3c),
+    NUMBER(0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x3c),
+    NUMBER(0x3c, 0x66, 0x06, 0x0c, 0x30, 0x60, 0x7e),
+    NUMBER(0x3c, 0x66, 0x06, 0x1c, 0x06, 0x66, 0x3c),
+    NUMBER(0x0c, 0x1c, 0x2c, 0x4c, 0x7e, 0x0c, 0x0c),
+    NUMBER(0x7e, 0x60, 0x7c, 0x06, 0x06, 0x66, 0x3c),
+    NUMBER(0x1c, 0x30, 0x60, 0x7c, 0x66, 0x66, 0x3c),
+    NUMBER(0x7e, 0x06, 0x0c, 0x18, 0x30, 0x30, 0x30),
+    NUMBER(0x3c, 0x66, 0x66, 0x3c, 0x66, 0x66, 0x3c),
+    NUMBER(0x3c, 0x66, 0x66, 0x3e, 0x06, 0x0c, 0x38),
+    NUMBER(0x62, 0x64, 0x08, 0x10, 0x20, 0x46, 0x86),
+};
+#undef NUMBER
+
+static const uint8_t *number_bitmap(const lv_font_t *font, uint32_t c) {
+    (void)font;
+    if (c >= '0' && c <= '9')
+        return number_glyphs[c - '0'];
+    return c == '%' ? number_glyphs[10] : NULL;
+}
+
+static bool number_metrics(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint32_t c, uint32_t next) {
+    (void)next;
+    if (!number_bitmap(font, c))
+        return false;
+    *dsc = (lv_font_glyph_dsc_t){.adv_w = 11, .box_w = 8, .box_h = 14, .bpp = 1};
+    return true;
+}
+
+static const lv_font_t number_font = {
+    .get_glyph_dsc = number_metrics,
+    .get_glyph_bitmap = number_bitmap,
+    .line_height = 16,
+    .fallback = LV_FONT_DEFAULT,
+};
+
+/* Private-use glyphs from the GUI-v2 card status header. */
+#define ICON_CARD_OK  "\xee\x80\x80"
+#define ICON_CARD_ERR "\xee\x80\x81"
+static const uint8_t card_status_bitmaps[][15] = {
+    {0xff, 0xfc, 0xfe, 0x1f, 0xff, 0xff, 0xe0, 0x1b, 0xf6, 0xfd, 0xbf, 0x60, 0x1f, 0xfd, 0xfe},
+    {0xff, 0xff, 0xff, 0x3f, 0xcf, 0xf3, 0xfc, 0xff, 0x3f, 0xff, 0xf3, 0xfc, 0xff, 0xfd, 0xfe},
+};
+
+static const uint8_t *status_bitmap(const lv_font_t *font, uint32_t c) {
+    (void)font;
+    if (c < 0xe000 || c >= 0xe000 + ARRAY_SIZE(card_status_bitmaps))
+        return NULL;
+    return card_status_bitmaps[c - 0xe000];
+}
+
+static bool status_metrics(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint32_t c, uint32_t next) {
+    (void)font;
+    (void)next;
+    if (c == ' ') {
+        *dsc = (lv_font_glyph_dsc_t){.adv_w = 4};
+        return true;
+    }
+    if (!status_bitmap(font, c))
+        return false;
+    *dsc = (lv_font_glyph_dsc_t){.adv_w = 13, .box_w = 10, .box_h = STATUS_ICON_HEIGHT, .ofs_y = -2, .bpp = 1};
+    return true;
+}
+
+static const lv_font_t status_font = {
+    .get_glyph_dsc = status_metrics,
+    .get_glyph_bitmap = status_bitmap,
+    .line_height = STATUS_ICON_HEIGHT,
+    .base_line = 2,
+    .fallback = LV_FONT_DEFAULT,
+};
 
 static void ui_goto_screen(lv_obj_t *scr) {
     if (lv_scr_act() != scr) {
@@ -137,10 +218,14 @@ static lv_obj_t *ui_menu_cont_create_nav(lv_obj_t *parent) {
 static lv_obj_t *ui_menu_subpage_create(lv_obj_t *menu, const char *title) {
     lv_obj_t *page = ui_menu_page_create(menu, title);
     lv_obj_add_flag(page, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_clear_flag(page, LV_OBJ_FLAG_SCROLLABLE);  // handled ourselves in `evt_menu_page`
+    lv_obj_set_scroll_dir(page, LV_DIR_VER);
     lv_group_add_obj(lv_group_get_default(), page);
     lv_obj_add_event_cb(page, evt_menu_page, LV_EVENT_ALL, page);
     return page;
+}
+
+static void ui_menu_focus_on_open(lv_obj_t *row) {
+    ((ui_menu_page_t *)lv_obj_get_parent(row))->selected_item = (uint8_t)lv_obj_get_index(row);
 }
 
 static lv_obj_t *ui_label_create(lv_obj_t *parent, const char *text) {
@@ -181,26 +266,28 @@ static lv_obj_t *ui_label_create_grow_scroll(lv_obj_t *parent, const char *text)
     return label;
 }
 
-static lv_obj_t *ui_header_create(lv_obj_t *parent, const char *text, bool inverted) {
-    lv_obj_t *lbl = lv_label_create(parent);
-    lv_obj_set_align(lbl, LV_ALIGN_TOP_MID);
-    if (inverted)
-        lv_obj_add_style(lbl, &style_inv, 0);
-    lv_obj_set_width(lbl, DISPLAY_WIDTH);
-    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(lbl, text);
-    return lbl;
+static unsigned card_blocks(uint32_t size_bytes) {
+    uint32_t blocks = size_bytes / (8u * 1024u);
+    return blocks > 5u ? (unsigned)(blocks - 5u) : 0u;
+}
+
+static void update_main_capacity(void) {
+    unsigned blocks = card_blocks(gc_cardman_get_card_size());
+    if (!blocks)
+        lv_label_set_text_static(main_capacity, ICON_CARD_ERR "--");
+    else if (settings_get_show_info())
+        lv_label_set_text_fmt(main_capacity, ICON_CARD_OK "%u Blocks %c", blocks, gc_cardman_get_card_enc() ? 'J' : 'W');
+    else
+        lv_label_set_text_fmt(main_capacity, ICON_CARD_OK "%u Blocks", blocks);
 }
 
 static void update_bar(void) {
-    static lv_point_t line_points[2] = {{0, DISPLAY_HEIGHT / 2}, {0, DISPLAY_HEIGHT / 2}};
-    static int prev_progress;
-    if (current_progress / 5 == prev_progress / 5)
+    int progress = LV_CLAMP(0, current_progress, 100);
+    if (progress == displayed_progress)
         return;
-    prev_progress = current_progress;
-    line_points[1].x = (lv_coord_t)(DISPLAY_WIDTH * current_progress / 100);
-    lv_line_set_points(g_progress_bar, line_points, 2);
-
+    displayed_progress = progress;
+    lv_obj_set_width(g_progress_bar, (lv_coord_t)(PROGRESS_WIDTH * progress / 100));
+    lv_label_set_text_fmt(g_progress_pct, "%d%%", progress);
     lv_label_set_text(g_progress_text, gc_cardman_get_progress_text());
 }
 
@@ -237,23 +324,10 @@ static void create_nav(void) {
     static lv_style_t style_line;
     lv_style_init(&style_line);
     lv_style_set_line_width(&style_line, 1);
-    lv_style_set_line_color(&style_line, lv_palette_main(LV_PALETTE_BLUE));
+    lv_style_set_line_color(&style_line, COLOR_FG);
 
     g_navbar = lv_line_create(lv_layer_top());
     lv_obj_add_style(g_navbar, &style_line, 0);
-
-    static lv_style_t style_frame;
-    lv_style_init(&style_frame);
-    lv_style_set_line_width(&style_frame, 20);
-    lv_style_set_line_color(&style_frame, lv_palette_main(LV_PALETTE_BLUE));
-
-    g_activity_frame = lv_line_create(lv_layer_top());
-    lv_obj_add_style(g_activity_frame, &style_frame, 0);
-
-    static lv_point_t line_points[5] = {{0, 0}, {DISPLAY_WIDTH, 0}, {DISPLAY_WIDTH, DISPLAY_HEIGHT}, {0, DISPLAY_HEIGHT}, {0, 0}};
-    lv_line_set_points(g_activity_frame, line_points, 5);
-
-    lv_obj_add_flag(g_activity_frame, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void gui_tick(void) {
@@ -292,7 +366,8 @@ static void ui_set_display_timeout(uint8_t display_timeout) {
     char text[8];
 
     if (auto_off_options[0].value == display_timeout) {
-        sprintf(text, "Off >"), lv_label_set_text(auto_off_lbl, text);
+        lv_label_set_text_static(auto_off_lbl, "Off");
+        ui_menu_focus_on_open(lv_obj_get_parent(auto_off_options[0].selection_lbl));
 
         sprintf(text, "> Off"), lv_label_set_text(auto_off_options[0].selection_lbl, text);
     } else {
@@ -301,7 +376,8 @@ static void ui_set_display_timeout(uint8_t display_timeout) {
 
     for (size_t i = 1; i < ARRAY_SIZE(auto_off_options); i++) {
         if (auto_off_options[i].value == display_timeout) {
-            sprintf(text, "%hhus >", auto_off_options[i].value), lv_label_set_text(auto_off_lbl, text);
+            lv_label_set_text_fmt(auto_off_lbl, "%us", (unsigned)display_timeout);
+            ui_menu_focus_on_open(lv_obj_get_parent(auto_off_options[i].selection_lbl));
 
             sprintf(text, "> %hhus", auto_off_options[i].value), lv_label_set_text(auto_off_options[i].selection_lbl, text);
         } else {
@@ -315,9 +391,10 @@ static void ui_set_display_dim(uint8_t timeout) {
     for (size_t i = 0; i < ARRAY_SIZE(dim_options); i++) {
         uint8_t value = dim_options[i].value;
         if (value == timeout) {
-            if (value) snprintf(text, sizeof(text), "%us >", value);
-            else snprintf(text, sizeof(text), "Off >");
+            if (value) snprintf(text, sizeof(text), "%us", value);
+            else snprintf(text, sizeof(text), "Off");
             lv_label_set_text(dim_lbl, text);
+            ui_menu_focus_on_open(lv_obj_get_parent(dim_options[i].selection_lbl));
         }
         if (value) snprintf(text, sizeof(text), "%c %us", value == timeout ? '>' : ' ', value);
         else snprintf(text, sizeof(text), "%c Off", value == timeout ? '>' : ' ');
@@ -330,7 +407,8 @@ static void ui_set_display_contrast(uint8_t display_contrast) {
 
     for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
         if (contrast_options[i].value == display_contrast) {
-            sprintf(text, "%hhu%% >", contrast_options[i].label_value), lv_label_set_text(contrast_lbl, text);
+            lv_label_set_text_fmt(contrast_lbl, "%u%%", (unsigned)contrast_options[i].label_value);
+            ui_menu_focus_on_open(lv_obj_get_parent(contrast_options[i].selection_lbl));
 
             sprintf(text, "> %hhu%%", contrast_options[i].label_value), lv_label_set_text(contrast_options[i].selection_lbl, text);
         } else {
@@ -343,10 +421,13 @@ static void ui_set_cardsize(void) {
     for (size_t i = 0; i < ARRAY_SIZE(cardsize_options); i++) {
 
         uint8_t value = cardsize_options[i].value;
-        uint32_t blocks = (uint32_t)((value * 1024) / 64) - 5U;
-        char text[13] = {};
-        snprintf(text, ARRAY_SIZE(text), "%c %lu Blocks", settings_get_gc_cardsize() == value ? '>' : ' ', blocks);
+        unsigned blocks = card_blocks((uint32_t)value * 128u * 1024u);
+        char text[16] = {};
+        bool selected = settings_get_gc_cardsize() == value;
+        snprintf(text, sizeof(text), "%c %u Blocks", selected ? '>' : ' ', blocks);
         lv_label_set_text(cardsize_options[i].selection_lbl, text);
+        if (selected)
+            ui_menu_focus_on_open(lv_obj_get_parent(cardsize_options[i].selection_lbl));
     }
 }
 
@@ -355,7 +436,8 @@ static void ui_set_display_vcomh(uint8_t display_vcomh) {
 
     for (size_t i = 0; i < ARRAY_SIZE(vcomh_options); i++) {
         if (vcomh_options[i].value == display_vcomh) {
-            sprintf(text, "%s >", vcomh_options[i].label_text), lv_label_set_text(vcomh_lbl, text);
+            lv_label_set_text_static(vcomh_lbl, vcomh_options[i].label_text);
+            ui_menu_focus_on_open(lv_obj_get_parent(vcomh_options[i].selection_lbl));
 
             sprintf(text, "> %s", vcomh_options[i].selection_text), lv_label_set_text(vcomh_options[i].selection_lbl, text);
         } else {
@@ -423,42 +505,19 @@ void evt_menu_page(lv_event_t *event) {
         lv_obj_t *page = event->user_data;
         uint32_t key = lv_indev_get_key(lv_indev_get_act());
         lv_obj_t *cur = lv_group_get_focused(lv_group_get_default());
-        if (lv_obj_get_parent(cur) != page)
+        if (!cur || lv_obj_get_parent(cur) != page)
             return;
-        uint32_t idx = lv_obj_get_index(cur);
-        uint32_t count = lv_obj_get_child_cnt(page);
-        if (key == INPUT_KEY_NEXT) {
-            int next_idx = (idx + 1) % count;
-            lv_obj_t *next = ui_menu_find_next_focusable(page, next_idx);
-            lv_group_focus_obj(next);
+        int idx = (int)lv_obj_get_index(cur);
+        int count = (int)lv_obj_get_child_cnt(page);
+        if (key == INPUT_KEY_NEXT || key == INPUT_KEY_PREV) {
+            lv_obj_t *row = key == INPUT_KEY_NEXT
+                ? ui_menu_find_next_focusable(page, (idx + 1) % count)
+                : ui_menu_find_prev_focusable(page, (idx + count - 1) % count);
+            lv_group_focus_obj(row);
+            if (key == INPUT_KEY_NEXT && (int)lv_obj_get_index(row) <= idx)
+                lv_obj_scroll_to_y(page, 0, LV_ANIM_OFF);
+            lv_obj_scroll_to_view(row, LV_ANIM_OFF);
             lv_event_stop_bubbling(event);
-
-            lv_coord_t page_h = lv_obj_get_height(page);
-            lv_coord_t obj_h = lv_obj_get_height(next);
-            lv_coord_t view_y1 = lv_obj_get_scroll_y(page);
-            lv_coord_t view_y2 = view_y1 + page_h;
-            lv_coord_t obj_y1 = obj_h * (next_idx);
-            lv_coord_t obj_y2 = obj_y1 + obj_h;
-            if (obj_y2 > view_y2)
-                lv_obj_scroll_to_y(page, obj_y2 - page_h, false);  // scroll down
-            else if (view_y1 > obj_y1)
-                lv_obj_scroll_to_y(page, obj_y1, false);  // wrap around
-        } else if (key == INPUT_KEY_PREV) {
-            int prev_idx = (idx + count - 1) % count;
-            lv_obj_t *prev = ui_menu_find_prev_focusable(page, prev_idx);
-            lv_group_focus_obj(prev);
-            lv_event_stop_bubbling(event);
-
-            lv_coord_t page_h = lv_obj_get_height(page);
-            lv_coord_t obj_h = lv_obj_get_height(prev);
-            lv_coord_t view_y1 = lv_obj_get_scroll_y(page);
-            lv_coord_t view_y2 = view_y1 + page_h;
-            lv_coord_t obj_y1 = obj_h * (prev_idx);
-            lv_coord_t obj_y2 = obj_y1 + obj_h;
-            if (obj_y1 < view_y1)
-                lv_obj_scroll_to_y(page, obj_y1, false);  // scroll up
-            else if (obj_y2 > view_y2)
-                lv_obj_scroll_to_y(page, obj_y2 - page_h, false);  // wrap around
         } else if (key == INPUT_KEY_ENTER) {
             lv_event_send(cur, LV_EVENT_CLICKED, NULL);
             lv_event_stop_bubbling(event);
@@ -536,13 +595,12 @@ static void evt_gc_encoding(lv_event_t *event) {
 }
 
 static void evt_set_gc_cardsize(lv_event_t *event) {
-    uint8_t cardsize = (uint8_t)event->user_data;
-    uint32_t blocks = (uint32_t)((cardsize * 1024) / 64) - 5U;
+    uint8_t cardsize = (uint8_t)(intptr_t)event->user_data;
+    unsigned blocks = card_blocks((uint32_t)cardsize * 128u * 1024u);
 
     settings_set_gc_cardsize(cardsize);
-
-    char text[12] = {};
-    snprintf(text, ARRAY_SIZE(text), "%lu >", blocks);
+    char text[16];
+    snprintf(text, sizeof(text), "%u Blocks", blocks);
     lv_label_set_text(lbl_gc_cardsize, text);
     ui_set_cardsize();
     ui_menu_go_back(menu);
@@ -551,7 +609,7 @@ static void evt_set_gc_cardsize(lv_event_t *event) {
 static void evt_tap_action(lv_event_t *event) {
     bool card = !settings_get_tap_switches_card();
     settings_set_tap_switches_card(card);
-    lv_label_set_text(tap_lbl, card ? "Card" : "Channel");
+    lv_label_set_text(tap_lbl, card ? "Card" : "Chan");
     lv_event_stop_bubbling(event);
 }
 
@@ -608,16 +666,43 @@ static lv_obj_t *ui_panel_label(lv_obj_t *panel, lv_coord_t y, const char *text)
 }
 
 static void create_main_screen(void) {
+    /* GameCube artwork reduced to a 1-bit silhouette for the OLED. */
+    static const uint8_t gc_icon[] = {
+        0x00, 0x00, 0x00, 0x00,    /* transparent */
+        0xff, 0xff, 0xff, 0xff,    /* white */
+        0x04, 0x00,
+        0x1f, 0x00,
+        0x7b, 0x80,
+        0xe4, 0x20,
+        0xdf, 0xe0,
+        0xdf, 0xe0,
+        0xdf, 0x60,
+        0xdf, 0x60,
+        0xe4, 0xe0,
+        0x7b, 0xc0,
+        0x1f, 0x00,
+        0x04, 0x00,
+    };
+    static const lv_img_dsc_t gc_icon_dsc = {
+        .header.w = 11,
+        .header.h = STATUS_ICON_HEIGHT,
+        .header.cf = LV_IMG_CF_INDEXED_1BIT,
+        .data_size = sizeof(gc_icon),
+        .data = gc_icon,
+    };
+
     scr_main = ui_scr_create();
     lv_obj_add_event_cb(scr_main, evt_scr_main, LV_EVENT_ALL, NULL);
-    main_header = ui_header_create(scr_main, "GC Memory Card", true);
-    scr_main_info_lbl = ui_label_create_at(scr_main, 0, 0, "");
-    lv_obj_set_align(scr_main_info_lbl, LV_ALIGN_TOP_MID);
-    /* The optional card information shares the header with the console name. */
-    lv_obj_add_style(scr_main_info_lbl, &style_inv, 0);
+    main_capacity = ui_label_create_at(scr_main, 3, (MAIN_HEADER_HEIGHT - STATUS_ICON_HEIGHT) / 2, "");
+    lv_obj_set_style_text_font(main_capacity, &status_font, 0);
+    update_main_capacity();
 
-    lv_obj_t *card = ui_panel(scr_main, 1, 14, 85, 28);
-    lv_obj_t *channel = ui_panel(scr_main, 88, 14, 39, 28);
+    lv_obj_t *icon = lv_img_create(scr_main);
+    lv_img_set_src(icon, &gc_icon_dsc);
+    lv_obj_align(icon, LV_ALIGN_TOP_RIGHT, -2, (MAIN_HEADER_HEIGHT - STATUS_ICON_HEIGHT) / 2);
+
+    lv_obj_t *card = ui_panel(scr_main, 1, MAIN_HEADER_HEIGHT, 85, 28);
+    lv_obj_t *channel = ui_panel(scr_main, 88, MAIN_HEADER_HEIGHT, 39, 28);
     ui_panel_label(card, 3, "Card");
     ui_panel_label(channel, 3, "Chan");
     lv_anim_init(&src_main_animation_template);
@@ -636,26 +721,40 @@ static void create_main_screen(void) {
     ui_label_create_at(scr_main, 48, 54, "Menu");
     main_right_hint = ui_label_create(scr_main, "Ch >");
     lv_obj_align(main_right_hint, LV_ALIGN_TOP_RIGHT, -2, 54);
+
+    g_write_indicator = lv_obj_create(scr_main);
+    lv_obj_remove_style_all(g_write_indicator);
+    lv_obj_set_pos(g_write_indicator, 79, 18);
+    lv_obj_set_size(g_write_indicator, 4, 4);
+    lv_obj_set_style_bg_color(g_write_indicator, COLOR_FG, 0);
+    lv_obj_set_style_bg_opa(g_write_indicator, LV_OPA_COVER, 0);
+    lv_obj_add_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void create_cardswitch_screen(void) {
     scr_card_switch = ui_scr_create();
 
-    ui_header_create(scr_card_switch, "Loading card", true);
+    g_progress_heading = ui_label_create_at(scr_card_switch, 0, 0, "Loading card");
+    lv_obj_add_style(g_progress_heading, &style_inv, 0);
+    lv_obj_set_size(g_progress_heading, DISPLAY_WIDTH, 12);
+    lv_obj_set_style_pad_top(g_progress_heading, 2, 0);
+    lv_obj_set_style_text_align(g_progress_heading, LV_TEXT_ALIGN_CENTER, 0);
 
-    static lv_style_t style_progress;
-    lv_style_init(&style_progress);
-    lv_style_set_line_width(&style_progress, 12);
-    lv_style_set_line_color(&style_progress, lv_palette_main(LV_PALETTE_BLUE));
+    g_progress_pct = ui_label_create_at(scr_card_switch, 4, 15, "0%");
+    lv_obj_set_style_text_font(g_progress_pct, &number_font, 0);
 
-    g_progress_bar = lv_line_create(scr_card_switch);
-    lv_obj_set_width(g_progress_bar, DISPLAY_WIDTH);
-    lv_obj_add_style(g_progress_bar, &style_progress, 0);
+    g_progress_track = ui_panel(scr_card_switch, 3, 36, DISPLAY_WIDTH - 6, 11);
+    g_progress_bar = lv_obj_create(scr_card_switch);
+    lv_obj_remove_style_all(g_progress_bar);
+    lv_obj_clear_flag(g_progress_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(g_progress_bar, 5, 38);
+    lv_obj_set_size(g_progress_bar, 0, 7);
+    lv_obj_set_style_bg_color(g_progress_bar, COLOR_FG, 0);
+    lv_obj_set_style_bg_opa(g_progress_bar, LV_OPA_COVER, 0);
 
-    g_progress_text = lv_label_create(scr_card_switch);
-    lv_obj_set_align(g_progress_text, LV_ALIGN_TOP_LEFT);
-    lv_obj_set_pos(g_progress_text, 0, DISPLAY_HEIGHT - 9);
-    lv_label_set_text(g_progress_text, "Read XXX kB/s");
+    g_progress_text = ui_label_create_at(scr_card_switch, 4, 51, "");
+    lv_obj_set_width(g_progress_text, DISPLAY_WIDTH - 8);
+    lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_CLIP);
 }
 
 static void create_menu_screen(void) {
@@ -666,6 +765,7 @@ static void create_menu_screen(void) {
     menu = ui_menu_create(scr_menu);
     lv_obj_add_flag(menu, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_size(menu, lv_disp_get_hor_res(NULL), lv_disp_get_ver_res(NULL) - 2);
+    lv_obj_set_style_pad_bottom(ui_menu_get_main_header(menu), 3, 0);
 
     lv_obj_t *cont;
 
@@ -753,16 +853,16 @@ static void create_menu_screen(void) {
     lv_obj_t *display_page = ui_menu_subpage_create(menu, "Display");
     {
         cont = ui_menu_cont_create_nav(display_page);
-        ui_label_create_grow(cont, "Dim after");
-        dim_lbl = ui_label_create(cont, NULL);
-        ui_menu_set_load_page_event(menu, cont, dim_page);
-        ui_set_display_dim(settings_get_display_dim_timeout());
-
-        cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Auto off");
         auto_off_lbl = ui_label_create(cont, NULL);
         ui_menu_set_load_page_event(menu, cont, auto_off_page);
         ui_set_display_timeout(settings_get_display_timeout());
+
+        cont = ui_menu_cont_create_nav(display_page);
+        ui_label_create_grow(cont, "Dim after");
+        dim_lbl = ui_label_create(cont, NULL);
+        ui_menu_set_load_page_event(menu, cont, dim_page);
+        ui_set_display_dim(settings_get_display_dim_timeout());
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Contrast");
@@ -778,7 +878,7 @@ static void create_menu_screen(void) {
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Flip");
-        lbl_scrn_flip = ui_label_create(cont, settings_get_display_flipped() ? " Yes" : " No");
+        lbl_scrn_flip = ui_label_create(cont, settings_get_display_flipped() ? "Yes" : "No");
         lv_obj_add_event_cb(cont, evt_screen_flip, LV_EVENT_CLICKED, NULL);
 
         cont = ui_menu_cont_create_nav(display_page);
@@ -793,7 +893,7 @@ static void create_menu_screen(void) {
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Show Info");
-        lbl_show_info = ui_label_create(cont, settings_get_show_info() ? " Yes" : " No");
+        lbl_show_info = ui_label_create(cont, settings_get_show_info() ? "Yes" : "No");
         lv_obj_add_event_cb(cont, evt_show_info, LV_EVENT_CLICKED, NULL);
     }
 
@@ -811,31 +911,30 @@ static void create_menu_screen(void) {
 
             for (size_t i = 0; i < ARRAY_SIZE(cardsize_options); i++) {
                 uint8_t value = cardsize_options[i].value;
-                uint32_t blocks = (uint32_t)((value * 1024) / 64) - 5U;
-                char text[14] = {};
-                snprintf(text, ARRAY_SIZE(text), "%c %lu Blocks", settings_get_gc_cardsize() == value ? '>' : ' ', blocks);
-
                 cont = ui_menu_cont_create_nav(cardsize_page);
-                cardsize_options[i].selection_lbl = ui_label_create_grow(cont, text);
+                cardsize_options[i].selection_lbl = ui_label_create_grow(cont, "");
                 lv_obj_add_event_cb(cont, evt_set_gc_cardsize, LV_EVENT_CLICKED, (void *)(intptr_t)value);
             }
+            ui_set_cardsize();
         }
 
         cont = ui_menu_cont_create_nav(gc_page);
+        lv_obj_set_style_pad_column(cont, 2, 0);
         ui_label_create_grow_scroll(cont, "Card Restore");
-        lbl_gc_card_restore = ui_label_create(cont, settings_get_gc_card_restore() ? " Yes" : " No");
+        lbl_gc_card_restore = ui_label_create(cont, settings_get_gc_card_restore() ? "Yes" : "No");
         lv_obj_add_event_cb(cont, evt_gc_card_restore, LV_EVENT_CLICKED, NULL);
 
         cont = ui_menu_cont_create_nav(gc_page);
         ui_label_create_grow_scroll(cont, "Game ID");
-        lbl_gc_game_id = ui_label_create(cont, settings_get_gc_game_id() ? " Yes" : " No");
+        lbl_gc_game_id = ui_label_create(cont, settings_get_gc_game_id() ? "Yes" : "No");
         lv_obj_add_event_cb(cont, evt_gc_gameid, LV_EVENT_CLICKED, NULL);
 
         {
-            char text[12] = {};
-            uint32_t blocks = (uint32_t)((settings_get_gc_cardsize() * 1024) / 64) - 5U;
-            snprintf(text, ARRAY_SIZE(text), "%lu >", blocks);
+            char text[16];
+            unsigned blocks = card_blocks((uint32_t)settings_get_gc_cardsize() * 128u * 1024u);
+            snprintf(text, sizeof(text), "%u Blocks", blocks);
             cont = ui_menu_cont_create_nav(gc_page);
+            lv_obj_set_style_pad_column(cont, 2, 0);
             ui_label_create_grow(cont, "Size");
             lbl_gc_cardsize = ui_label_create(cont, text);
             ui_menu_set_load_page_event(menu, cont, cardsize_page);
@@ -843,7 +942,7 @@ static void create_menu_screen(void) {
 
         cont = ui_menu_cont_create_nav(gc_page);
         ui_label_create_grow_scroll(cont, "Encoding");
-        lbl_gc_encoding = ui_label_create(cont, settings_get_gc_encoding() ? " Japan" : " World");
+        lbl_gc_encoding = ui_label_create(cont, settings_get_gc_encoding() ? "Japan" : "World");
         lv_obj_add_event_cb(cont, evt_gc_encoding, LV_EVENT_CLICKED, NULL);
     }
 
@@ -893,7 +992,7 @@ static void create_menu_screen(void) {
     {
         cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Tap action");
-        tap_lbl = ui_label_create(cont, settings_get_tap_switches_card() ? "Card" : "Channel");
+        tap_lbl = ui_label_create(cont, settings_get_tap_switches_card() ? "Card" : "Chan");
         lv_obj_add_event_cb(cont, evt_tap_action, LV_EVENT_CLICKED, NULL);
 
         cont = ui_menu_cont_create_nav(main_page);
@@ -1004,12 +1103,12 @@ static void update_activity(void) {
         if (write_occured) {
             input_flush();
             if (!visible) {
-                lv_obj_clear_flag(g_activity_frame, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
                 visible = true;
             }
             last_update = time;
         } else if (visible) {
-            lv_obj_add_flag(g_activity_frame, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
             last_update = time;
             visible = false;
         }
@@ -1074,6 +1173,7 @@ void gui_request_refresh(void) {
 
 void gui_do_gc_card_switch(void) {
     current_progress = 0;
+    displayed_progress = -1;
 
     update_bar();
 
@@ -1095,7 +1195,6 @@ void gui_activate_usb_storage(void) {
     lv_label_set_text(usb_storage_lbl, "");
     input_flush();
     lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(g_activity_frame, LV_OBJ_FLAG_HIDDEN);
     splash_load_usb();
     lv_obj_invalidate(scr_splash);
     ui_state = UI_STATE_USB_STORAGE;
@@ -1106,14 +1205,24 @@ void gui_usb_storage_denied(void) {
 }
 
 void gui_usb_storage_error(void) {
+    lv_label_set_text_static(g_progress_heading, "SD Error");
+    lv_obj_add_flag(g_progress_pct, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_progress_track, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(g_progress_text, "SD remount failed");
+    lv_obj_set_y(g_progress_text, 24);
+    lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_WRAP);
+    lv_label_set_text_static(g_progress_text, "SD remount failed");
     ui_state = UI_STATE_USB_ERROR;
 }
 
 void gui_leave_usb_storage(void) {
     lv_label_set_text(usb_storage_lbl, "");
+    lv_label_set_text_static(g_progress_heading, "Loading card");
+    lv_obj_clear_flag(g_progress_pct, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(g_progress_track, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_y(g_progress_text, 51);
+    lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_CLIP);
     gui_do_gc_card_switch();
     gui_request_refresh();
     ui_state = UI_STATE_SWITCHING;
@@ -1183,7 +1292,6 @@ void gui_task(void) {
 
         if (displayed_card_idx != gc_cardman_get_idx() || displayed_card_channel != gc_cardman_get_channel() || cardman_state != gc_cardman_get_state() ||
             refresh_gui) {
-            lv_label_set_text(main_header, "GC Memory Card");
             displayed_card_idx = gc_cardman_get_idx();
             displayed_card_channel = gc_cardman_get_channel();
             folder_name = gc_cardman_get_folder_name();
@@ -1221,21 +1329,7 @@ void gui_task(void) {
             } else {
                 lv_label_set_text(src_main_title_lbl, "");
             }
-            {
-                char info_text[32] = "";
-                if (settings_get_show_info()) {
-                    uint32_t blocks = (gc_cardman_get_card_size() / (8 * 1024)) - 5U;
-                    snprintf(info_text, sizeof(info_text), "%lu Blocks - %c",
-                             blocks,
-                             gc_cardman_get_card_enc() ? 'J' : 'W');
-                }
-                lv_label_set_text(scr_main_info_lbl, info_text);
-                if (info_text[0])
-                    lv_obj_add_flag(main_header, LV_OBJ_FLAG_HIDDEN);
-                else
-                    lv_obj_clear_flag(main_header, LV_OBJ_FLAG_HIDDEN);
-
-            }
+            update_main_capacity();
 
             splash_update_current(folder_name, folder_name, gc_cardman_get_channel());
 
