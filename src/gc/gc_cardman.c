@@ -557,16 +557,27 @@ void gc_cardman_open(void) {
     log(LOG_INFO, "Open Finished!\n");
 }
 
-void gc_cardman_close(void) {
+static bool close_card_file(void) {
     if (gc_cardman_fd < 0)
-        return;
-    gc_cardman_flush();
-    sd_close(gc_cardman_fd);
+        return true;
+    bool closed = sd_close(gc_cardman_fd) == 0;
     gc_cardman_fd = -1;
     current_read_segment = 0;
     priority_segment = -1;
     memset(gc_available_segments, 0, sizeof(gc_available_segments));
+    return closed;
 }
+
+void gc_cardman_close(void) {
+    gc_cardman_flush();
+    close_card_file();
+}
+
+#if FLIPPERMCE_USB_MSC
+bool gc_cardman_close_synced(void) {
+    return close_card_file();
+}
+#endif
 
 bool gc_cardman_set_channel(uint16_t chan_num) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);

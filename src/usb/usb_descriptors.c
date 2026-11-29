@@ -1,0 +1,53 @@
+#include "usb_session.h"
+#include "pico/unique_id.h"
+#include "tusb.h"
+
+/* Match the SDK CDC VID/PID; use a distinct PID for the composite profile. */
+static const tusb_desc_device_t devices[] = {
+    { sizeof(tusb_desc_device_t), TUSB_DESC_DEVICE, 0x0200, TUSB_CLASS_MISC,
+      MISC_SUBCLASS_COMMON, MISC_PROTOCOL_IAD, 64, 0x2e8a, 0x000a, 0x0100, 1, 2, 3, 1 },
+    { sizeof(tusb_desc_device_t), TUSB_DESC_DEVICE, 0x0200, TUSB_CLASS_MISC,
+      MISC_SUBCLASS_COMMON, MISC_PROTOCOL_IAD, 64, 0x2e8a, 0x000b, 0x0100, 1, 5, 3, 1 },
+};
+
+#define CDC_LENGTH (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN)
+#define MASS_LENGTH (CDC_LENGTH + TUD_MSC_DESC_LEN)
+static const uint8_t cdc_config[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 2, 0, CDC_LENGTH, 0, 250),
+    TUD_CDC_DESCRIPTOR(0, 4, 0x81, 8, 0x02, 0x82, 64),
+};
+static const uint8_t mass_config[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 3, 0, MASS_LENGTH, 0, 250),
+    TUD_CDC_DESCRIPTOR(0, 4, 0x81, 8, 0x02, 0x82, 64),
+    TUD_MSC_DESCRIPTOR(2, 0, 0x03, 0x83, 64),
+};
+
+const uint8_t *tud_descriptor_device_cb(void) {
+    return (const uint8_t *)&devices[usb_session_is_mass() ? 1 : 0];
+}
+const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
+    (void)index;
+    return usb_session_is_mass() ? mass_config : cdc_config;
+}
+const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
+    (void)langid;
+    static uint16_t desc[32];
+    static char serial[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + 1];
+    static const char *const strings[] = {
+        NULL, "FlipperMCE", "FlipperMCE Serial", serial, "Serial", "FlipperMCE SD Storage",
+    };
+    if (index == 0) {
+        desc[0] = (TUSB_DESC_STRING << 8) | 4;
+        desc[1] = 0x0409;
+        return desc;
+    }
+    if (index >= sizeof(strings) / sizeof(strings[0])) return NULL;
+    if (!serial[0]) pico_get_unique_board_id_string(serial, sizeof(serial));
+    unsigned len = 0;
+    while (len < 31 && strings[index][len]) {
+        desc[len + 1] = (uint8_t)strings[index][len];
+        ++len;
+    }
+    desc[0] = (uint16_t)((TUSB_DESC_STRING << 8) | (2 * len + 2));
+    return desc;
+}

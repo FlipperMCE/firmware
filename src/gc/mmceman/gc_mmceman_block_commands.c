@@ -36,7 +36,7 @@ static volatile sd_op_t* sd_read_front = &sd_read_ops[0];
 static volatile sd_op_t* sd_read_back = &sd_read_ops[1];
 
 static critical_section_t sd_ops_crit;
-static bool sd_mode = false;
+static volatile bool sd_mode = false;
 
 static inline void swap_ops(volatile sd_op_t** op1, volatile sd_op_t** op2) {
     volatile sd_op_t* temp = *op1;

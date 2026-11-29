@@ -16,6 +16,7 @@ add_compile_options(-Wall -Wextra -Wconversion)
 option(FLIPPERMCE_WITH_GUI   "Build FlipperMCE with GUI support" ON)
 option(FLIPPERMCE_OLED_DMA   "Use experimental DMA transfers for OLED frames" OFF)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
+option(FLIPPERMCE_USB_MSC "Enable temporary USB mass storage" OFF)
 
 # variants
 include(misc/variants.cmake)
@@ -117,6 +118,18 @@ target_compile_definitions(flippermce_common PUBLIC
                             -DFEAT_PS2_CARDSIZE=1
                             -DFEAT_PS2_MMCE=1)
 
+if(FLIPPERMCE_USB_MSC)
+    target_compile_definitions(flippermce_common PUBLIC FLIPPERMCE_USB_MSC=1)
+    target_include_directories(flippermce_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
+    target_sources(${TARGET_NAME} PRIVATE
+        src/usb/usb_session.c
+        src/usb/usb_descriptors.c
+        src/usb/usb_mass.c
+        src/usb/usb_storage.c)
+    target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
+    target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id)
+endif()
+
 if (FLIPPERMCE_WITH_GUI)
     target_compile_definitions(flippermce_common PUBLIC "WITH_GUI=1")
     target_sources(flippermce_common PRIVATE
@@ -161,4 +174,6 @@ else()
         PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=0
         PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=0)
 endif()
-pico_enable_stdio_usb(${TARGET_NAME} 1)
+if(NOT FLIPPERMCE_USB_MSC)
+    pico_enable_stdio_usb(${TARGET_NAME} 1)
+endif()

@@ -16,6 +16,9 @@
 #include "mmceman/gc_mmceman.h"
 #include "sd.h"
 #include "version/version.h"
+#if FLIPPERMCE_USB_MSC
+#include "usb_mass.h"
+#endif
 
 #define LINE_SIZE 96
 #define INPUT_BUDGET 32
@@ -25,6 +28,14 @@ static char line[LINE_SIZE];
 static size_t length;
 static bool overflow;
 static bool last_cr;
+
+#if FLIPPERMCE_USB_MSC
+void serial_input_reset(void) {
+    length = 0;
+    overflow = false;
+    last_cr = false;
+}
+#endif
 
 static void select_card(uint8_t command, const char *arg) {
     while (*arg == ' ')
@@ -117,6 +128,13 @@ static void command(char *s) {
         s += 4;
 
     if (!strcmp(s, "help")) {
+#if FLIPPERMCE_USB_MSC
+        if (usb_mass_busy()) {
+            puts("help | version | set mode gc (retry failed remount)");
+            return;
+        }
+        puts("set mode mass: expose the microSD over USB until eject");
+#endif
         puts("help | version | status | ls [PATH] | stat PATH");
         puts("card next|prev|NUMBER | channel next|prev|NUMBER | game ID");
 #if DEBUG_USB_UART
@@ -124,6 +142,14 @@ static void command(char *s) {
 #endif
     } else if (!strcmp(s, "version")) {
         printf("FlipperMCE %s (%s)\n", flippermce_version, flippermce_variant);
+#if FLIPPERMCE_USB_MSC
+    } else if (!strcmp(s, "set mode mass")) {
+        puts(usb_mass_request() ? "OK USB storage requested" : "ERR card busy");
+    } else if (!strcmp(s, "set mode gc")) {
+        puts(usb_mass_retry_mount() ? "OK SD remount requested" : "ERR eject the USB drive first");
+    } else if (usb_mass_busy()) {
+        puts("ERR USB storage owns the card or is switching modes");
+#endif
     } else if (!strcmp(s, "status")) {
         if (!gc_mmceman_serial_ready())
             puts("ERR busy or unavailable");

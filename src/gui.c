@@ -35,6 +35,9 @@
 #include "version/version.h"
 
 #include "splash.h"
+#if FLIPPERMCE_USB_MSC
+#include "usb_mass.h"
+#endif
 
 #if LOG_LEVEL_GUI == 0
     #define log(x...)
@@ -55,6 +58,9 @@ static lv_obj_t *scr_main_info_lbl, *scr_main_idx_lbl, *scr_main_channel_lbl, *s
     *lbl_gc_cardsize, *lbl_gc_game_id, *auto_off_lbl, *contrast_lbl, *vcomh_lbl, *lbl_scrn_flip, *lbl_show_info;
 static lv_obj_t *dim_lbl, *tap_lbl, *main_left_hint, *main_right_hint;
 static lv_obj_t *install_splash_lbl, *reset_splash_lbl;
+#if FLIPPERMCE_USB_MSC
+static lv_obj_t *usb_storage_lbl;
+#endif
 
 static struct {
     uint8_t value;
@@ -91,7 +97,11 @@ static enum {
     UI_STATE_MENU,
     UI_STATE_SWITCHING,
     UI_STATE_GAME_IMG,
-    UI_STATE_SD_MODE
+    UI_STATE_SD_MODE,
+#if FLIPPERMCE_USB_MSC
+    UI_STATE_USB_STORAGE,
+    UI_STATE_USB_ERROR,
+#endif
 } ui_state;
 static int current_progress;
 static bool refresh_gui;
@@ -208,10 +218,13 @@ static void keypad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     (void)drv;
     int pressed;
 
+    data->state = LV_INDEV_STATE_RELEASED;
+#if FLIPPERMCE_USB_MSC
+    if (usb_mass_busy())
+        return;
+#endif
     if (!oled_is_powered_on())
         return;
-
-    data->state = LV_INDEV_STATE_RELEASED;
 
     pressed = input_get_pressed();
     if (pressed) {
@@ -541,6 +554,13 @@ static void evt_tap_action(lv_event_t *event) {
     lv_label_set_text(tap_lbl, card ? "Card" : "Channel");
     lv_event_stop_bubbling(event);
 }
+
+#if FLIPPERMCE_USB_MSC
+static void evt_usb_storage(lv_event_t *event) {
+    lv_label_set_text(usb_storage_lbl, usb_mass_request() ? "Wait" : "Busy");
+    lv_event_stop_bubbling(event);
+}
+#endif
 
 static void evt_set_display_dim(lv_event_t *event) {
     uint8_t timeout = (uint8_t)(intptr_t)event->user_data;
@@ -886,6 +906,13 @@ static void create_menu_screen(void) {
         ui_label_create(cont, ">");
         ui_menu_set_load_page_event(menu, cont, display_page);
 
+#if FLIPPERMCE_USB_MSC
+        cont = ui_menu_cont_create_nav(main_page);
+        ui_label_create_grow(cont, "USB Storage");
+        usb_storage_lbl = ui_label_create(cont, "");
+        lv_obj_add_event_cb(cont, evt_usb_storage, LV_EVENT_CLICKED, NULL);
+#endif
+
         cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow_scroll(cont, "Info");
         ui_label_create(cont, ">");
@@ -1063,6 +1090,36 @@ void gui_activate_sd_mode(void) {
     ui_state = UI_STATE_SD_MODE;
 }
 
+#if FLIPPERMCE_USB_MSC
+void gui_activate_usb_storage(void) {
+    lv_label_set_text(usb_storage_lbl, "");
+    input_flush();
+    lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_activity_frame, LV_OBJ_FLAG_HIDDEN);
+    splash_load_usb();
+    lv_obj_invalidate(scr_splash);
+    ui_state = UI_STATE_USB_STORAGE;
+}
+
+void gui_usb_storage_denied(void) {
+    lv_label_set_text(usb_storage_lbl, "Busy");
+}
+
+void gui_usb_storage_error(void) {
+    lv_obj_add_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(g_progress_text, "SD remount failed");
+    ui_state = UI_STATE_USB_ERROR;
+}
+
+void gui_leave_usb_storage(void) {
+    lv_label_set_text(usb_storage_lbl, "");
+    lv_obj_clear_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
+    gui_do_gc_card_switch();
+    gui_request_refresh();
+    ui_state = UI_STATE_SWITCHING;
+}
+#endif
+
 
 static void gui_update_state() {
     static uint32_t prev_state = UI_STATE_SPLASH;
@@ -1070,12 +1127,18 @@ static void gui_update_state() {
         switch (ui_state) {
             case UI_STATE_SPLASH:
             case UI_STATE_GAME_IMG:
+#if FLIPPERMCE_USB_MSC
+            case UI_STATE_USB_STORAGE:
+#endif
                 ui_goto_screen(scr_splash);
                 break;
             case UI_STATE_MAIN:
                 ui_goto_screen(scr_main);
                 break;
             case UI_STATE_SWITCHING:
+#if FLIPPERMCE_USB_MSC
+            case UI_STATE_USB_ERROR:
+#endif
                 ui_goto_screen(scr_card_switch);
                 break;
             case UI_STATE_MENU:
@@ -1092,6 +1155,14 @@ static void gui_update_state() {
 }
 
 void gui_task(void) {
+#if FLIPPERMCE_USB_MSC
+    if (ui_state == UI_STATE_USB_STORAGE || ui_state == UI_STATE_USB_ERROR) {
+        gui_update_state();
+        oled_update_last_action_time();
+        gui_tick();
+        return;
+    }
+#endif
     input_update_display(g_navbar);
 
     char card_name[127];

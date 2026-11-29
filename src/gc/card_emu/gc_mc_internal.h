@@ -45,7 +45,7 @@ extern uint DMA_BLOCK_READ_CHAN;
 #define _ROTL(v,s) \
     (s&31 ? ((uint32_t)v<<s)|((uint32_t)v>>(0x20-s)) : v)
 
-enum { RECEIVE_RESET, RECEIVE_EXIT, RECEIVE_OK };
+enum { RECEIVE_RESET, RECEIVE_EXIT, RECEIVE_OK, RECEIVE_USB_PAUSE };
 
 extern int unlock_stage;
 extern uint8_t card_state;

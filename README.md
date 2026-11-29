@@ -145,6 +145,14 @@ Use a four-character GameCube ID with `game`, for example `game GZLE`. Card sele
 
 The microSD filesystem can be unpartitioned or use MBR or GPT. FAT32 and exFAT are supported.
 
+### Experimental USB storage
+
+Build with `-DFLIPPERMCE_USB_MSC=ON` to enable **USB Storage** in the main menu and `set mode mass` over CDC. FlipperMCE disconnects from the GameCube and reconnects to the computer as a USB serial port and a drive exposing the entire microSD. Entry is refused while GameCube-side SD access or a card operation is active.
+
+Eject the drive from the operating system to return to the selected GameCube card. The serial port re-enumerates on each transition. After a cable loss or suspend, reconnect and eject the drive. If the device reports a remount error after eject, reconnect to CDC and run `set mode gc` to retry. If the device lost power during a write, check the microSD in a card reader before returning it to the console.
+
+Host regression checks for the MSC callbacks and SD ownership transitions are available with `sh tests/msc/run.sh`.
+
 ## Known issues
 
 ### wii will not recognize the card as memory card

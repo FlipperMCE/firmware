@@ -26,6 +26,9 @@ void gc_cardman_set_priority_segment(uint32_t segment);
 void gc_cardman_flush(void);
 void gc_cardman_open(void);
 void gc_cardman_close(void);
+#if FLIPPERMCE_USB_MSC
+bool gc_cardman_close_synced(void);
+#endif
 int gc_cardman_get_idx(void);
 int gc_cardman_get_channel(void);
 uint32_t gc_cardman_get_card_size(void);

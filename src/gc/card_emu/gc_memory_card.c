@@ -46,6 +46,9 @@ static uint8_t _;
 
 static int memcard_running;
 static volatile int mc_exit_request, mc_exit_response, mc_enter_request, mc_enter_response;
+#if FLIPPERMCE_USB_MSC
+static volatile bool usb_pause_requested, usb_paused;
+#endif
 
 uint DMA_WAIT_CHAN;
 uint DMA_WRITE_CHAN;
@@ -179,9 +182,17 @@ uint8_t __time_critical_func(gc_receiveFirst)(uint8_t *cmd) {
             && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
             && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
             && 1) {
+#if FLIPPERMCE_USB_MSC
+        if (usb_pause_requested)
+            return RECEIVE_USB_PAUSE;
+#endif
         if (reset || mc_exit_request)
             return reset != 0 ? RECEIVE_RESET : RECEIVE_EXIT;
     }
+#if FLIPPERMCE_USB_MSC
+    if (usb_pause_requested)
+        return RECEIVE_USB_PAUSE;
+#endif
     (*cmd) = (uint8_t)pio_sm_get(pio0, cmd_reader.sm);
     return RECEIVE_OK;
 }
@@ -205,6 +216,52 @@ static void mc_generateId(void) {
     mc_probe_id[2] = (value >> 8) & 0xFF;
     mc_probe_id[3] = value & 0xFF;
 }
+
+#if FLIPPERMCE_USB_MSC
+/* Park after deselect or before admitting the first byte of another command. */
+static void __time_critical_func(mc_park_for_usb)(void) {
+    gpio_set_irq_enabled(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE, false);
+    pio_set_sm_mask_enabled(pio0, (1u << cmd_reader.sm) | (1u << dat_writer.sm) | (1u << clock_probe.sm), false);
+    pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, false);
+    gpio_put(PIN_MC_CONNECTED, 0);
+    gpio_put(PIN_GC_INT, 1);
+
+    /* A deselected console can leave a PIO DMA short of DREQs. */
+    if (dma_channel_is_busy(DMA_WAIT_CHAN))
+        dma_channel_abort(DMA_WAIT_CHAN);
+    if (dma_channel_is_busy(DMA_WRITE_CHAN))
+        dma_channel_abort(DMA_WRITE_CHAN);
+    if (dma_channel_is_busy(DMA_BLOCK_READ_CHAN))
+        dma_channel_abort(DMA_BLOCK_READ_CHAN);
+    psram_wait_for_dma();
+    __dmb();
+    usb_paused = true;
+
+    while (usb_pause_requested)
+        tight_loop_contents();
+    __dmb();
+    mc_generateId();
+    card_state = 0x01;
+    gpio_acknowledge_irq(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE);
+    pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, true);
+    reset_pio();
+    gpio_set_irq_enabled(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE, true);
+    gpio_put(PIN_MC_CONNECTED, 1);
+    __dmb();
+    usb_paused = false;
+}
+
+void gc_memory_card_request_usb_pause(bool pause) {
+    __dmb();
+    usb_pause_requested = pause;
+}
+
+bool gc_memory_card_usb_paused(void) {
+    bool paused = usb_paused;
+    __dmb();
+    return paused;
+}
+#endif
 
 /*
 * This function is called when the memory card is probed.
@@ -592,6 +649,10 @@ static void __time_critical_func(mc_main_loop)(void) {
         cmd = 0;
         res = 0;
         while (!reset) {
+#if FLIPPERMCE_USB_MSC
+            if (usb_pause_requested && gpio_get(PIN_GC_SEL))
+                mc_park_for_usb();
+#endif
         }; // Wait for reset
         gpio_put(PIN_GC_INT, 1);
 
@@ -599,6 +660,12 @@ static void __time_critical_func(mc_main_loop)(void) {
 
         res = gc_receiveFirst(&cmd);
 
+#if FLIPPERMCE_USB_MSC
+        if (res == RECEIVE_USB_PAUSE) {
+            mc_park_for_usb();
+            continue;
+        }
+#endif
         if (res != RECEIVE_OK) {
             if (res == RECEIVE_RESET) {
                 continue;

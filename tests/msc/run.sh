@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+bin=$(mktemp)
+trap 'rm -f "$bin"' EXIT HUP INT TERM
+${CC:-cc} -std=c11 -Wall -Wextra -Werror \
+  -I"$root/tests/msc/include" -I"$root/src/usb" \
+  "$root/src/usb/usb_storage.c" "$root/tests/msc/test_usb_storage.c" -o "$bin"
+"$bin"
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -DFLIPPERMCE_USB_MSC=1 \
+  -I"$root/tests/msc/include" -I"$root/src/usb" -I"$root/src/gc" -I"$root/src" \
+  "$root/src/usb/usb_mass.c" "$root/tests/msc/test_usb_handoff.c" -o "$bin"
+"$bin"

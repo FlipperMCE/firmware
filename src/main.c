@@ -1,7 +1,9 @@
 #include <hardware/gpio.h>
 #include <stdio.h>
 #include "pico/stdio.h"
+#if !FLIPPERMCE_USB_MSC
 #include "pico/stdio_usb.h"
+#endif
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
 #include "pico/multicore.h"
@@ -29,6 +31,10 @@
 #include "gc.h"
 
 #include "game_db/game_db.h"
+#if FLIPPERMCE_USB_MSC
+#include "usb_mass.h"
+#include "usb_session.h"
+#endif
 
 /* reboot to bootloader if either button is held on startup
    to make the device easier to flash when assembled inside case */
@@ -74,7 +80,12 @@ int main() {
     set_sys_clock_khz(mhz * 1000U, true);
     clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS, mhz * 1000000, mhz * 1000000);
 
+#if FLIPPERMCE_USB_MSC
+    usb_session_init();
+    usb_session_task();
+#else
     stdio_usb_init();
+#endif
 
     /* set up core1 as high priority bus access */
     bus_ctrl_hw->priority |= BUSCTRL_BUS_PRIORITY_PROC1_BITS;
@@ -85,6 +96,9 @@ int main() {
     printf("FlipperMCE HW Variant: %s\n", flippermce_variant);
 
     settings_init();
+#if FLIPPERMCE_USB_MSC
+    usb_session_task();
+#endif
 
     psram_init();
 #if !FLIPPER
@@ -96,8 +110,15 @@ int main() {
         gc_init();
         while (1) {
             debug_task();
+#if FLIPPERMCE_USB_MSC
+            usb_session_task();
+            usb_mass_task();
+            if (!usb_mass_busy() && !gc_task())
+                break;
+#else
             if (!gc_task())
                 break;
+#endif
             serial_input_task();
         }
         gc_deinit();
