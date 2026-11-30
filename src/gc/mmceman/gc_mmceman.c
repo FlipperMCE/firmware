@@ -14,10 +14,8 @@
 #include "sd.h"
 #include "settings.h"
 
-#if WITH_GUI
 #include "gui.h"
-#endif
-
+#include "gc.h"
 #include "gc/gc_cardman.h"
 #include "gc/gc_dirty.h"
 
@@ -142,9 +140,7 @@ void gc_mmceman_task(void) {
                 if (gc_mmceman_block_get_sd_mode()) {
                     gc_mc_data_interface_flush();
                     gc_cardman_set_sd_mode(true);
-#if WITH_GUI
                     gui_activate_sd_mode();
-#endif
                 } else {
                     const char* game_id;
                     const char* region;
@@ -168,24 +164,18 @@ void gc_mmceman_task(void) {
     if (gc_cardman_needs_update()
         && (!gc_mmceman_block_get_sd_mode())
         && (mmceman_switching_timeout < time_us_64())
-        && !input_is_any_down()) {
+        && !input_is_any_down()
+        && gc_memory_card_exit()) {
 
         log(LOG_INFO, "%s Switching card now\n", __func__);
 
         // close old card
-        gc_mmceman_block_finish_transfer();
-        gc_memory_card_exit();
         gc_mc_data_interface_flush();
         gc_cardman_close();
 
         sleep_ms(500);
-#if WITH_GUI
-        gui_do_gc_card_switch();
         gui_request_refresh();
-#endif
-
-        // open new card
-        gc_cardman_open();
+        gc_open_card();
         gc_memory_card_enter();
     }
 }

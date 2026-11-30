@@ -61,7 +61,7 @@ void __time_critical_func(gc_mc_data_interface_start_dma)(volatile gc_mcdi_page_
 
 void __time_critical_func(gc_mc_data_interface_setup_read_page)(uint32_t page, bool wait) {
 
-    if (page * GC_PAGE_SIZE + GC_PAGE_SIZE <= gc_cardman_get_card_size()) {
+    if (page < gc_cardman_get_card_size() / GC_PAGE_SIZE) {
 
         volatile gc_mcdi_page_t* page_p = &readpages[get_core_num()];
 
@@ -78,6 +78,7 @@ void __time_critical_func(gc_mc_data_interface_setup_read_page)(uint32_t page, b
             psram_wait_for_dma();
 
     } else {
+        gc_mc_data_interface_invalidate_read();
         log(LOG_WARN, "%s Addr out of bounds: %u\n", __func__, page);
     }
 }
@@ -87,22 +88,25 @@ volatile gc_mcdi_page_t* __time_critical_func(gc_mc_data_interface_get_page)(voi
     return &readpages[get_core_num()];
 }
 
-void __time_critical_func(gc_mc_data_interface_write_mc)(uint32_t addr, void *buf, uint16_t length) {
-    if ((addr + length) <= gc_cardman_get_card_size()) {
-        log(LOG_TRACE, "%s addr 0x%x (0x%x)\n", __func__, addr, (addr/GC_PAGE_SIZE));
-        gc_mc_data_interface_invalidate_read();
+bool __time_critical_func(gc_mc_data_interface_write_mc)(uint32_t addr, void *buf, uint16_t length) {
+    size_t size = gc_cardman_get_card_size();
+    if (length == 0 || addr >= size || length > size - addr)
+        return false;
 
-        psram_wait_for_dma();
-        gc_dirty_lockout_renew();
-        gc_dirty_lock();
-        psram_write_dma(addr, buf, length, NULL);
-        psram_wait_for_dma();
-        gc_dirty_mark(addr/GC_PAGE_SIZE);
-        gc_dirty_unlock();
-        gc_cardman_mark_segment_available(addr/GC_PAGE_SIZE);
-        write_occured = true;
+    log(LOG_TRACE, "%s addr 0x%x (0x%x)\n", __func__, addr, (addr/GC_PAGE_SIZE));
+    gc_mc_data_interface_invalidate_read();
 
+    gc_dirty_lockout_renew();
+    gc_dirty_lock();
+    psram_write_dma(addr, buf, length, NULL);
+    psram_wait_for_dma();
+    for (uint32_t segment = addr / GC_PAGE_SIZE; segment <= (addr + length - 1) / GC_PAGE_SIZE; ++segment) {
+        gc_dirty_mark(segment);
+        gc_cardman_mark_segment_available(segment);
     }
+    gc_dirty_unlock();
+    write_occured = true;
+    return true;
 }
 
 void gc_mc_data_interface_flush(void) {
@@ -112,27 +116,31 @@ void gc_mc_data_interface_flush(void) {
     } while (gc_dirty_activity > 0);
 }
 
-void __time_critical_func(gc_mc_data_interface_erase)(uint32_t page) {
-    if ((page + ERASE_SECTORS) * GC_PAGE_SIZE <= gc_cardman_get_card_size()) {
-        log(LOG_TRACE, "%s page %u\n", __func__, page);
+bool __time_critical_func(gc_mc_data_interface_erase)(uint32_t addr) {
+    size_t size = gc_cardman_get_card_size();
+    if (addr % GC_MC_SECTOR_SIZE || addr >= size || GC_MC_SECTOR_SIZE > size - addr)
+        return false;
 
-        gc_mc_data_interface_invalidate_read();
+    log(LOG_TRACE, "%s addr 0x%x\n", __func__, addr);
+    gc_mc_data_interface_invalidate_read();
 
-        uint8_t erasebuff[GC_PAGE_SIZE] = { 0 };
-        memset(erasebuff, 0xFF, GC_PAGE_SIZE);
-        gc_dirty_lockout_renew();
-        gc_dirty_lock();
-        for (int i = 0; i < ERASE_SECTORS; ++i) {
-            psram_write_dma(page + (uint32_t)(i * GC_PAGE_SIZE), erasebuff, GC_PAGE_SIZE, NULL);
-            psram_wait_for_dma();
-            gc_cardman_mark_segment_available(page + (uint32_t)(i * GC_PAGE_SIZE));
-            gc_dirty_mark((uint32_t)(page/GC_PAGE_SIZE + i));
-        }
-        gc_dirty_unlock();
+    uint8_t erasebuf[GC_PAGE_SIZE];
+    memset(erasebuf, 0xFF, sizeof(erasebuf));
+    gc_dirty_lockout_renew();
+    gc_dirty_lock();
+    uint32_t first_segment = addr / GC_PAGE_SIZE;
+    for (uint32_t segment = first_segment; segment < first_segment + GC_MC_SECTOR_SIZE / GC_PAGE_SIZE; ++segment) {
+        psram_write_dma(segment * GC_PAGE_SIZE, erasebuf, sizeof(erasebuf), NULL);
+        psram_wait_for_dma();
+        gc_cardman_mark_segment_available(segment);
+        gc_dirty_mark(segment);
     }
+    gc_dirty_unlock();
+    write_occured = true;
+    return true;
 }
 
-inline void __time_critical_func(gc_mc_data_interface_wait_for_byte)(uint32_t offset) {
+void __time_critical_func(gc_mc_data_interface_wait_for_byte)(uint32_t offset) {
     if (offset <= GC_PAGE_SIZE)
         while (dma_in_progress && (psram_read_dma_remaining() >= (GC_PAGE_SIZE - offset))) {};
 }

@@ -1,21 +1,22 @@
 #pragma once
 
-#include "../gc_dirty.h"
 #include "psram/psram.h"
 #include "debug.h"
 
 
 #include <pico/platform.h>
 #include <stdint.h>
+#include <stdbool.h>
 
-
-#define ERASE_SECTORS 16
 
 extern uint DMA_WAIT_CHAN;
 extern uint DMA_WRITE_CHAN;
 extern uint DMA_BLOCK_READ_CHAN;
 
-#define GC_MC_LATENCY_CYCLES ( 0x80 )
+bool gc_mc_start_dma(uint channel);
+bool gc_mc_wait_dma(uint channel);
+
+#define GC_MC_LATENCY_BYTES  ( 0x80u )
 #define GC_MC_SECTOR_SIZE    ( 0x2000 )
 
 
@@ -45,8 +46,9 @@ extern uint DMA_BLOCK_READ_CHAN;
 #define _ROTL(v,s) \
     (s&31 ? ((uint32_t)v<<s)|((uint32_t)v>>(0x20-s)) : v)
 
-enum { RECEIVE_RESET, RECEIVE_EXIT, RECEIVE_OK, RECEIVE_USB_PAUSE };
+enum { RECEIVE_RESET, RECEIVE_EXIT, RECEIVE_OK };
 
+extern volatile int reset;
 extern int unlock_stage;
 extern uint8_t card_state;
 

@@ -42,11 +42,10 @@ typedef struct {
 #define SETTINGS_GC_FLAGS_GAME_ID          (0b0000010)
 #define SETTINGS_GC_FLAGS_ENC              (0b0000100)  // Card Encoding Default is Japanese
 #define SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY (0b0000010)
-#define SETTINGS_SYS_FLAGS_SHOW_INFO       (0b0000100)
+/* Bit 2 is reserved for compatibility with older flash records. */
 #define SETTINGS_SYS_FLAGS_DIM_SHIFT       3u
 #define SETTINGS_SYS_FLAGS_DIM_MASK        (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
 #define SETTINGS_SYS_FLAGS_TAP_CARD        (1u << 5)
-#define SETTINGS_SYS_FLAGS_INI             (SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY | SETTINGS_SYS_FLAGS_SHOW_INFO)
 
 _Static_assert(sizeof(settings_t) == 48, "unexpected padding in the settings structure");
 
@@ -89,9 +88,6 @@ static int parse_card_configuration(void *user, const char *section, const char 
     } else if (MATCH("General", "FlippedScreen")
         && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0))) {
         _s->sys_flags ^= SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY;
-    } else if (MATCH("General", "ShowInfo")
-        && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_SHOW_INFO) > 0))) {
-        _s->sys_flags ^= SETTINGS_SYS_FLAGS_SHOW_INFO;
     }
     #undef MATCH
     return 1;
@@ -126,22 +122,20 @@ static void settings_serialize(void) {
     // Only serialize if required
     if (serialized_settings.gc_cardsize == settings.gc_cardsize &&
         serialized_settings.gc_flags == settings.gc_flags &&
-        ((serialized_settings.sys_flags ^ settings.sys_flags) & SETTINGS_SYS_FLAGS_INI) == 0) {
+        ((serialized_settings.sys_flags ^ settings.sys_flags) & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) == 0) {
         return;
     }
 
     if (!sd_exists("/.flippermce/")) {
         sd_mkdir("/.flippermce/");
     }
-    fd = sd_open(settings_path, O_RDWR | O_CREAT);
+    fd = sd_open(settings_path, O_RDWR | O_CREAT | O_TRUNC);
     if (fd >= 0) {
         printf("Serializing Settings\n");
         char line_buffer[256] = { 0x0 };
         size_t written = (size_t)snprintf(line_buffer, 256, "[General]\n");
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "FlippedScreen=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "ShowInfo=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_SHOW_INFO) > 0) ? "ON" : "OFF");
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "[GC]\n");
         sd_write(fd, line_buffer, written);
@@ -325,10 +319,6 @@ bool settings_get_display_flipped() {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY);
 }
 
-bool settings_get_show_info() {
-    return (settings.sys_flags & SETTINGS_SYS_FLAGS_SHOW_INFO);
-}
-
 bool settings_get_tap_switches_card(void) {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_TAP_CARD) != 0;
 }
@@ -365,12 +355,6 @@ void settings_set_display_vcomh(uint8_t display_vcomh) {
 void settings_set_display_flipped(bool flipped) {
     if (flipped != settings_get_display_flipped())
         settings.sys_flags ^= SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY;
-    SETTINGS_UPDATE_FIELD(sys_flags);
-}
-
-void settings_set_show_info(bool show) {
-    if (show != settings_get_show_info())
-        settings.sys_flags ^= SETTINGS_SYS_FLAGS_SHOW_INFO;
     SETTINGS_UPDATE_FIELD(sys_flags);
 }
 

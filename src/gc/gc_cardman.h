@@ -25,13 +25,15 @@ void gc_cardman_mark_segment_available(uint32_t segment);
 void gc_cardman_set_priority_segment(uint32_t segment);
 void gc_cardman_flush(void);
 void gc_cardman_open(void);
-void gc_cardman_close(void);
-#if FLIPPERMCE_USB_MSC
-bool gc_cardman_close_synced(void);
-#endif
+bool gc_cardman_close(void);
 int gc_cardman_get_idx(void);
 int gc_cardman_get_channel(void);
 uint32_t gc_cardman_get_card_size(void);
+
+static inline unsigned gc_cardman_size_to_blocks(uint32_t size_bytes) {
+    uint32_t blocks = size_bytes / (8u * 1024u);
+    return blocks > 5u ? (unsigned)(blocks - 5u) : 0u;
+}
 
 bool gc_cardman_set_channel(uint16_t num);
 void gc_cardman_next_channel(void);

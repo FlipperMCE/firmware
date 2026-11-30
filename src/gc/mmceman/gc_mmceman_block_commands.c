@@ -206,11 +206,6 @@ void gc_mmceman_block_set_sd_mode(bool mode) {
         sd_mode = mode;
         mmceman_cmd = MMCEMAN_CMDS_SET_ACCESS_MODE;
     }
-    if (mode) {
-        while (!gc_cardman_is_sd_mode())
-            tight_loop_contents();
-
-    }
 }
 
 
@@ -351,11 +346,4 @@ bool gc_mmceman_block_idle(void) {
     ret = (read_sectors_remaining == 0) && (sd_write_op.block_count == sd_write_op.blocks_written);
     critical_section_exit(&sd_ops_crit);
     return ret;
-}
-
-void gc_mmceman_block_finish_transfer(void) {
-    while ((read_sectors_remaining > 0)
-            || (sd_write_op.blocks_written < sd_write_op.block_count)) {
-        gc_mmceman_block_task();
-    }
 }

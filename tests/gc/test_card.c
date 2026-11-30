@@ -1,0 +1,466 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "rp2040_mock.h"
+#include "../../src/gc/card_emu/gc_memory_card.c"
+#include "../../src/gc/card_emu/gc_mc_data_interface.c"
+#include "../../src/psram/pio_qspi.c"
+#include "../../src/psram/psram.c"
+
+enum { EXI_WAIT, EXI_WRITE, EXI_READ, QSPI_TX_CMD, QSPI_RX_CMD, QSPI_TX, QSPI_RX };
+static struct {
+    dma_channel_hw_t hw;
+    uint32_t reload;
+    bool busy, irq;
+    const uint8_t *data;
+    volatile void *destination;
+} channels[7];
+static uint32_t now, sel_irq;
+static bool irq_masked, pio_enabled, select_irq_enabled, pins[32], dirty_locked;
+static bool console_raw, block_busy;
+volatile uint8_t mmceman_cmd;
+static const uint32_t card_size = 8u * 1024 * 1024;
+static uint initial_rx_level, rx_level, aborts, clear_count, psram_callbacks;
+static uint dirty_count, available_count, psram_writes;
+static uint32_t dirty_segments[16], available_segments[16], write_addresses[16];
+static uint8_t write_prefix[16];
+static void (*on_spin)(void);
+
+static void tight_loop_contents(void) {
+    assert(on_spin);
+    on_spin();
+}
+
+static uint32_t save_and_disable_interrupts(void) {
+    bool was_masked = irq_masked;
+    irq_masked = true;
+    return was_masked;
+}
+
+static void restore_interrupts(uint32_t state) { irq_masked = state; }
+
+static void gpio_put(uint pin, bool high) {
+    if (pin == PSRAM_CS && !high)
+        assert(pins[PSRAM_CS]);
+    pins[pin] = high;
+}
+
+static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled) {
+    assert(pin == PIN_GC_SEL && events == GPIO_IRQ_EDGE_RISE);
+    select_irq_enabled = enabled;
+}
+
+bool gc_mmceman_block_get_sd_mode(void) { return console_raw; }
+bool gc_mmceman_block_idle(void) { return !block_busy; }
+
+static bool gpio_get(uint pin) { return pins[pin]; }
+static uint32_t gpio_get_irq_event_mask(uint pin) { assert(pin == PIN_GC_SEL); return sel_irq; }
+static uint32_t time_us_32(void) { return now; }
+static uint64_t time_us_64(void) { return now; }
+
+static void critical_section_enter_blocking(critical_section_t *crit) {
+    assert(!irq_masked);
+    irq_masked = true;
+    *crit = 1;
+}
+
+static void critical_section_exit(critical_section_t *crit) {
+    assert(*crit && irq_masked);
+    *crit = 0;
+    irq_masked = false;
+}
+
+static bool dma_channel_is_busy(uint channel) { return channels[channel].busy; }
+static dma_channel_hw_t *dma_channel_hw_addr(uint channel) { return &channels[channel].hw; }
+static bool dma_channel_get_irq0_status(uint channel) { return channels[channel].irq; }
+static void dma_channel_acknowledge_irq0(uint channel) { channels[channel].irq = false; }
+
+static void dma_channel_abort(uint channel) {
+    assert(!pio_enabled);
+    channels[channel].busy = false;
+    channels[channel].irq = true;
+    aborts++;
+}
+
+static void dma_start_channel_mask(uint32_t mask) {
+    for (uint i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i) {
+        if (mask & (1u << i)) {
+            channels[i].busy = true;
+            channels[i].hw.transfer_count = channels[i].reload;
+        }
+    }
+
+    if (mask == ((1u << QSPI_TX_CMD) | (1u << QSPI_RX))) {
+        const uint8_t *cmd = channels[QSPI_TX_CMD].data;
+        assert(psram_writes < 16 && cmd[0] == 0x38);
+        write_addresses[psram_writes] = (cmd[1] << 16) | (cmd[2] << 8) | cmd[3];
+        write_prefix[psram_writes++] = *channels[QSPI_TX].data;
+    }
+}
+
+static void dma_channel_set_trans_count(uint channel, uint32_t count, bool trigger) {
+    channels[channel].reload = count;
+    if (trigger)
+        dma_start_channel_mask(1u << channel);
+}
+
+static void dma_channel_configure(uint channel, const dma_channel_config *config, volatile void *write_addr,
+                                  const volatile void *read_addr, uint32_t count, bool trigger) {
+    (void)config;
+    channels[channel].destination = write_addr;
+    channels[channel].data = (const uint8_t *)read_addr;
+    dma_channel_set_trans_count(channel, count, trigger);
+}
+
+static bool pio_sm_is_rx_fifo_empty(PIO pio, uint sm) {
+    return pio == pio0 && pio_sm_get_rx_fifo_level(pio, sm) == 0;
+}
+
+static uint pio_sm_get_rx_fifo_level(PIO pio, uint sm) {
+    assert(pio == pio0 && sm == cmd_reader.sm);
+    return rx_level;
+}
+
+static uint32_t pio_sm_get(PIO pio, uint sm) {
+    assert(rx_level);
+    rx_level--;
+    return pio->rxf[sm];
+}
+
+static void pio_set_sm_mask_enabled(PIO pio, uint32_t mask, bool enabled) {
+    (void)mask;
+    assert(pio == pio0);
+    pio_enabled = enabled;
+}
+
+static void pio_enable_sm_mask_in_sync(PIO pio, uint32_t mask) {
+    assert(!dma_channel_is_busy(EXI_WAIT) && !dma_channel_is_busy(EXI_WRITE) && !dma_channel_is_busy(EXI_READ));
+    pio_set_sm_mask_enabled(pio, mask, true);
+}
+
+static void pio_sm_clear_fifos(PIO pio, uint sm) {
+    assert(!pio_enabled);
+    if (sm == cmd_reader.sm)
+        rx_level = 0;
+    pio->rxf[sm] = pio->txf[sm] = 0;
+    clear_count++;
+}
+
+static void pio_interrupt_clear(PIO pio, uint irq) {
+    assert(pio == pio0 && irq == 6 && !pio_enabled);
+}
+
+uint32_t gc_cardman_get_card_size(void) { return card_size; }
+int gc_cardman_get_card_enc(void) { return 0; }
+
+void gc_cardman_mark_segment_available(uint32_t segment) {
+    assert(available_count < 16);
+    available_segments[available_count++] = segment;
+}
+
+static void gc_dirty_lockout_renew(void) {}
+static void gc_dirty_lock(void) { assert(!dirty_locked); dirty_locked = true; }
+static void gc_dirty_unlock(void) { assert(dirty_locked); dirty_locked = false; }
+
+static void gc_dirty_mark(uint32_t segment) {
+    assert(dirty_locked && dirty_count < 16);
+    dirty_segments[dirty_count++] = segment;
+}
+
+static void finish_psram_irq(void) {
+    assert(!irq_masked && dma_active && !pins[PSRAM_CS]);
+    channels[QSPI_RX].busy = false;
+    channels[QSPI_RX].irq = true;
+    dma_rx_done();
+}
+
+static void track_psram_callback(void) {
+    assert(pins[PSRAM_CS] && dma_active);
+    psram_callbacks++;
+}
+
+static void test_psram_completion(void) {
+    uint8_t buf[] = { 0x55, 0xaa };
+    on_spin = finish_psram_irq;
+    psram_write_dma(0x1234, buf, sizeof(buf), track_psram_callback);
+    assert(!pins[PSRAM_CS] && psram_writes == 1 && !psram_callbacks);
+
+    /* DMA BUSY can clear before Core 0 has handled completion. */
+    channels[QSPI_RX].busy = false;
+    psram_write_dma(0x5678, buf, sizeof(buf), NULL);
+    assert(!pins[PSRAM_CS] && psram_writes == 2 && psram_callbacks == 1);
+    assert(write_addresses[0] == 0x1234 && write_addresses[1] == 0x5678);
+    psram_wait_for_dma();
+    assert(pins[PSRAM_CS] && !dma_active && psram_callbacks == 1);
+    psram_writes = 0;
+}
+
+static void test_address_bounds(void) {
+    on_spin = finish_psram_irq;
+    gc_mc_data_interface_card_changed();
+
+    gc_mc_data_interface_setup_read_page(0, true);
+    assert(gc_mc_data_interface_get_page()->page_state == PAGE_DATA_AVAILABLE && !dirty_locked);
+    gc_mc_data_interface_setup_read_page(card_size / GC_PAGE_SIZE, true);
+    assert(gc_mc_data_interface_get_page()->page_state == PAGE_EMPTY);
+    gc_mc_data_interface_setup_read_page(UINT32_MAX, true);
+    assert(gc_mc_data_interface_get_page()->page_state == PAGE_EMPTY);
+
+    const uint32_t addresses[] = { 0, 0x4000, 8 * 1024 * 1024 - GC_MC_SECTOR_SIZE };
+    for (uint i = 0; i < sizeof(addresses) / sizeof(addresses[0]); ++i) {
+        dirty_count = available_count = psram_writes = 0;
+        uint32_t address = addresses[i];
+        assert(gc_mc_data_interface_erase(address));
+        assert(dirty_count == 16 && available_count == 16 && psram_writes == 16);
+        for (uint j = 0; j < 16; ++j) {
+            assert(dirty_segments[j] == address / GC_PAGE_SIZE + j);
+            assert(available_segments[j] == dirty_segments[j]);
+            assert(write_addresses[j] == address + j * GC_PAGE_SIZE && write_prefix[j] == 0xff);
+        }
+    }
+
+    assert(!gc_mc_data_interface_erase(GC_MC_SECTOR_SIZE + GC_PAGE_SIZE));
+    assert(!gc_mc_data_interface_erase(card_size));
+    assert(!gc_mc_data_interface_erase(UINT32_MAX));
+    assert(dirty_count == 16 && psram_writes == 16);
+
+    uint8_t data[128] = { 0x11 };
+    assert(!gc_mc_data_interface_write_mc(card_size, data, sizeof(data)));
+    assert(!gc_mc_data_interface_write_mc(card_size - 127, data, sizeof(data)));
+    assert(!gc_mc_data_interface_write_mc(UINT32_MAX, data, sizeof(data)));
+    dirty_count = available_count = psram_writes = 0;
+    assert(gc_mc_data_interface_write_mc(GC_PAGE_SIZE - 64, data, sizeof(data)));
+    assert(dirty_count == 2 && dirty_segments[0] == 0 && dirty_segments[1] == 1);
+    assert(psram_writes == 1 && write_addresses[0] == GC_PAGE_SIZE - 64 && write_prefix[0] == 0x11);
+}
+
+static void finish_rx_tail(void) {
+    assert(!pio_enabled && irq_masked && rx_level == 1);
+    channels[EXI_WRITE].hw.transfer_count = 0;
+    channels[EXI_WRITE].busy = false;
+    rx_level = 0;
+}
+
+static void deselect(void) {
+    assert(!irq_masked && pio_enabled);
+    pins[PIN_GC_SEL] = true;
+    rx_level = initial_rx_level;
+    on_spin = finish_rx_tail;
+    card_deselected(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE);
+    on_spin = finish_psram_irq;
+}
+
+static void test_deselect(void) {
+    pio_enabled = true;
+    dma_channel_set_trans_count(EXI_WRITE, 128, false);
+    assert(gc_mc_start_dma(EXI_WRITE));
+    channels[EXI_WRITE].hw.transfer_count = 10;
+    initial_rx_level = 2;
+    on_spin = deselect;
+    assert(!gc_mc_wait_dma(EXI_WRITE));
+    assert(reset && pio_enabled && clear_count == 2 && aborts == 1 && !channels[EXI_WRITE].irq);
+    rx_level = 1;
+    pio0->rxf[cmd_reader.sm] = 0x83;
+    uint8_t cmd = 0;
+    assert(gc_receive(&cmd) == RECEIVE_RESET && rx_level == 1 && cmd == 0);
+    assert(!gc_mc_start_dma(EXI_WRITE));
+
+    reset = 0;
+    pins[PIN_GC_SEL] = false;
+    sel_irq = GPIO_IRQ_EDGE_RISE;
+    assert(!gc_mc_start_dma(EXI_WRITE));
+    sel_irq = 0;
+    assert(gc_receive(&cmd) == RECEIVE_OK && rx_level == 0 && cmd == 0x83);
+    assert(gc_mc_start_dma(EXI_WRITE));
+    channels[EXI_WRITE].hw.transfer_count = 1;
+    initial_rx_level = 1;
+    on_spin = deselect;
+    assert(gc_mc_wait_dma(EXI_WRITE));
+    assert(reset && aborts == 1 && clear_count == 4);
+
+    reset = 0;
+    pins[PIN_GC_SEL] = false;
+    dma_channel_set_trans_count(EXI_WAIT, 512, false);
+    dma_channel_set_trans_count(EXI_READ, 512, false);
+    assert(start_exi_dma((1u << EXI_WAIT) | (1u << EXI_READ)));
+    initial_rx_level = 0;
+    on_spin = deselect;
+    assert(!gc_mc_wait_dma(EXI_WAIT) && !gc_mc_wait_dma(EXI_READ));
+    assert(aborts == 3 && clear_count == 6);
+}
+
+static void finish_write_payload(void) {
+    assert(channels[EXI_WRITE].busy && channels[EXI_WRITE].reload == 128);
+    memset((void *)channels[EXI_WRITE].destination, 0x5a, 128);
+    channels[EXI_WRITE].hw.transfer_count = 0;
+    channels[EXI_WRITE].busy = false;
+    on_spin = deselect;
+}
+
+static void test_write_command(void) {
+    dirty_count = available_count = psram_writes = 0;
+    card_state = CARD_READY | CARD_UNLOCKED;
+    interrupt_enabled = true;
+    update_card_interrupt();
+    initial_rx_level = 0;
+    reset = 0;
+    pins[PIN_GC_SEL] = false;
+    rx_level = 4;
+    pio0->rxf[cmd_reader.sm] = 0;
+    on_spin = deselect;
+    gc_mc_write();
+    assert(reset && !psram_writes && !interrupt_pending && pins[PIN_GC_INT]);
+
+    reset = 0;
+    pins[PIN_GC_SEL] = false;
+    rx_level = 4;
+    on_spin = finish_write_payload;
+    /* Complete PSRAM DMA after the full EXI transaction deselects. */
+    mc_exit_request = MC_EXIT_NONE;
+    gc_mc_write();
+    assert(reset && psram_writes == 1 && write_prefix[0] == 0x5a);
+    assert(interrupt_pending && !pins[PIN_GC_INT] && (card_state & CARD_READY));
+}
+
+static void test_card_completion(void) {
+    card_state = CARD_READY | CARD_UNLOCKED;
+    interrupt_enabled = true;
+    interrupt_pending = false;
+    now = UINT32_MAX - 990;
+    update_card_interrupt();
+    schedule_completion(CARD_ERASE_ERROR, 1000);
+    assert(card_state == (CARD_BUSY | CARD_UNLOCKED) && pins[PIN_GC_INT]);
+    now += 999;
+    service_completion();
+    assert(completion_scheduled && pins[PIN_GC_INT]);
+    now++;
+    service_completion();
+    assert(!completion_scheduled && !pins[PIN_GC_INT]);
+    assert(card_state == (CARD_READY | CARD_UNLOCKED | CARD_ERASE_ERROR));
+
+    interrupt_enabled = false;
+    update_card_interrupt();
+    assert(interrupt_pending && pins[PIN_GC_INT]);
+    interrupt_enabled = true;
+    update_card_interrupt();
+    assert(!pins[PIN_GC_INT]);
+    interrupt_pending = false;
+    update_card_interrupt();
+    assert(pins[PIN_GC_INT]);
+}
+
+static void test_idle_exit(void) {
+    pio_enabled = select_irq_enabled = true;
+    mc_exit_request = MC_EXIT_IDLE;
+    pins[PIN_GC_SEL] = true;
+    rx_level = 0;
+
+    completion_scheduled = true;
+    assert(!exit_at_idle());
+    completion_scheduled = false;
+    interrupt_enabled = interrupt_pending = true;
+    assert(!exit_at_idle());
+    interrupt_pending = false;
+    mce_interrupt_pending = true;
+    assert(!exit_at_idle());
+    mce_interrupt_pending = false;
+
+    pins[PIN_GC_SEL] = false;
+    assert(!exit_at_idle());
+    pins[PIN_GC_SEL] = true;
+    rx_level = 1;
+    assert(!exit_at_idle());
+    rx_level = 0;
+    mmceman_cmd = 1;
+    assert(!exit_at_idle());
+    mmceman_cmd = 0;
+    console_raw = true;
+    assert(!exit_at_idle());
+    console_raw = false;
+    block_busy = true;
+    assert(!exit_at_idle());
+    block_busy = false;
+
+    mc_exit_request = MC_EXIT_NONE;
+    assert(!exit_at_idle() && pio_enabled && select_irq_enabled);
+    mc_exit_request = MC_EXIT_IDLE;
+    assert(exit_at_idle() && !pio_enabled && !select_irq_enabled);
+    assert(mc_exit_request == MC_EXIT_NOW);
+    mc_exit_request = MC_EXIT_NONE;
+}
+
+static void test_exit_aborts_dma(void) {
+    const unsigned before = aborts;
+    pio_enabled = true;
+    channels[EXI_WRITE].busy = true;
+    channels[EXI_WRITE].hw.transfer_count = 1;
+    mc_exit_request = MC_EXIT_NOW;
+    assert(!gc_mc_wait_dma(EXI_WRITE));
+    assert(aborts == before + 1 && !channels[EXI_WRITE].busy && !channels[EXI_WRITE].irq);
+    mc_exit_request = MC_EXIT_NONE;
+}
+
+static void finish_exit(void) {
+    assert(mc_exit_request == MC_EXIT_NOW);
+    mc_exit_response = true;
+}
+
+static void accept_idle_exit(void) {
+    assert(exit_at_idle());
+    finish_exit();
+}
+
+static void expire_idle_exit(void) {
+    assert(mc_exit_request == MC_EXIT_IDLE);
+    now += 250000;
+}
+
+static void test_exit_handshake(void) {
+    memcard_running = true;
+    on_spin = NULL;
+    console_raw = true;
+    assert(!gc_memory_card_exit() && memcard_running);
+    console_raw = false;
+    block_busy = true;
+    assert(!gc_memory_card_exit() && memcard_running);
+    block_busy = false;
+    mmceman_cmd = 1;
+    assert(!gc_memory_card_exit() && memcard_running);
+    mmceman_cmd = 0;
+
+    on_spin = expire_idle_exit;
+    assert(!gc_memory_card_try_exit() && memcard_running);
+    assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
+    on_spin = accept_idle_exit;
+    assert(gc_memory_card_try_exit() && !memcard_running);
+    assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
+
+    memcard_running = true;
+    on_spin = finish_exit;
+    assert(gc_memory_card_exit() && !memcard_running);
+    assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
+}
+
+int main(void) {
+    dat_writer.sm = 1;
+    clock_probe.sm = 2;
+    DMA_WAIT_CHAN = EXI_WAIT;
+    DMA_WRITE_CHAN = EXI_WRITE;
+    DMA_BLOCK_READ_CHAN = EXI_READ;
+    PIO_SPI_DMA_TX_CMD_CHAN = QSPI_TX_CMD;
+    PIO_SPI_DMA_RX_CMD_CHAN = QSPI_RX_CMD;
+    PIO_SPI_DMA_TX_DATA_CHAN = QSPI_TX;
+    PIO_SPI_DMA_RX_DATA_CHAN = QSPI_RX;
+    pins[PSRAM_CS] = true;
+
+    test_psram_completion();
+    test_address_bounds();
+    test_deselect();
+    test_write_command();
+    test_card_completion();
+    test_idle_exit();
+    test_exit_aborts_dma();
+    test_exit_handshake();
+    puts("GameCube card, EXI DMA, and PSRAM regression tests passed");
+    return 0;
+}

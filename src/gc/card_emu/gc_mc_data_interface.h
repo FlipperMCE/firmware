@@ -25,8 +25,8 @@ typedef struct {
 // Core 1
 
 void gc_mc_data_interface_setup_read_page(uint32_t page, bool wait);
-void gc_mc_data_interface_write_mc(uint32_t page, void *buf, uint16_t length);
-void gc_mc_data_interface_erase(uint32_t page);
+bool gc_mc_data_interface_write_mc(uint32_t addr, void *buf, uint16_t length);
+bool gc_mc_data_interface_erase(uint32_t addr);
 volatile gc_mcdi_page_t* gc_mc_data_interface_get_page(void);
 void gc_mc_data_interface_wait_for_byte(uint32_t offset);
 

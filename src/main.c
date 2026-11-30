@@ -6,14 +6,9 @@
 #endif
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
-#include "pico/multicore.h"
 #include "hardware/clocks.h"
 #include "hardware/structs/bus_ctrl.h"
 
-#if WITH_GUI
-#include "oled.h"
-#include "gui.h"
-#endif
 #include "input.h"
 #include "serial_input.h"
 #include "config.h"
@@ -24,10 +19,6 @@
 #include "version/version.h"
 #include "psram/psram.h"
 
-#include "card_emu/gc_memory_card.h"
-//#include "mmceman/gc_mmceman.h"
-//#include "mmceman/gc_mmceman_commands.h"
-#include "gc_cardman.h"
 #include "gc.h"
 
 #include "game_db/game_db.h"
@@ -105,22 +96,15 @@ int main() {
     game_db_init();
 #endif
 
-
+    gc_init();
     while (1) {
-        gc_init();
-        while (1) {
-            debug_task();
+        debug_task();
 #if FLIPPERMCE_USB_MSC
-            usb_session_task();
-            usb_mass_task();
-            if (!usb_mass_busy() && !gc_task())
-                break;
-#else
-            if (!gc_task())
-                break;
+        usb_session_task();
+        usb_mass_task();
+        if (!usb_mass_busy())
 #endif
-            serial_input_task();
-        }
-        gc_deinit();
+            gc_task();
+        serial_input_task();
     }
 }

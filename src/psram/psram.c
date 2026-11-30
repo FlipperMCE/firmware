@@ -66,37 +66,43 @@ static test_t psram_tests[] = {
 
 #define NUM_TESTS ((double)sizeof(psram_tests)/sizeof(*psram_tests))
 
+static void __time_critical_func(psram_lock_for_dma)(void) {
+    for (;;) {
+        /* Core 0 must be able to take the previous transfer's completion IRQ. */
+        psram_wait_for_dma();
+        critical_section_enter_blocking(&crit_psram);
+        if (!pio_qspi_dma_active())
+            break;
+        critical_section_exit(&crit_psram);
+    }
+}
+
 void __time_critical_func(psram_read_dma)(uint32_t addr, void *vbuf, size_t sz, void (*cb)(void)) {
     uint8_t *buf = vbuf;
-    critical_section_enter_blocking(&crit_psram);
-    gpio_put(spi.cs_pin, 0);
+    psram_lock_for_dma();
     pio_qspi_read8_dma(&spi, addr, buf, sz, cb);
     critical_section_exit(&crit_psram);
 }
 
 void __time_critical_func(psram_write_dma)(uint32_t addr, void *vbuf, size_t sz, void (*cb)(void)) {
     uint8_t *buf = vbuf;
-    critical_section_enter_blocking(&crit_psram);
-    gpio_put(spi.cs_pin, 0);
+    psram_lock_for_dma();
     pio_qspi_write8_dma(&spi, addr, buf, sz, cb);
     critical_section_exit(&crit_psram);
 }
 
 void __time_critical_func(psram_read)(uint32_t addr, void *vbuf, size_t sz) {
-    uint8_t *buf = vbuf;
-    critical_section_enter_blocking(&crit_psram);
-    gpio_put(spi.cs_pin, 0);
-    pio_qspi_read8_blocking(&spi, addr, buf, sz);
-    critical_section_exit(&crit_psram);
+    if (sz) {
+        psram_read_dma(addr, vbuf, sz, NULL);
+        psram_wait_for_dma();
+    }
 }
 
-
 void __time_critical_func(psram_write)(uint32_t addr, void *vbuf, size_t sz) {
-    uint8_t *buf = vbuf;
-    critical_section_enter_blocking(&crit_psram);
-    gpio_put(spi.cs_pin, 0);
-    pio_qspi_write8_blocking(&spi, addr, buf, sz);
-    critical_section_exit(&crit_psram);
+    if (sz) {
+        psram_write_dma(addr, vbuf, sz, NULL);
+        psram_wait_for_dma();
+    }
 }
 
 uint32_t psram_write_dma_remaining() {
@@ -106,11 +112,10 @@ uint32_t psram_read_dma_remaining() {
     return dma_channel_hw_addr((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN)->transfer_count;
 }
 
-inline void psram_wait_for_dma() {
-    dma_channel_wait_for_finish_blocking((uint8_t)PIO_SPI_DMA_TX_CMD_CHAN);
-    dma_channel_wait_for_finish_blocking((uint8_t)PIO_SPI_DMA_RX_CMD_CHAN);
-    dma_channel_wait_for_finish_blocking((uint8_t)PIO_SPI_DMA_TX_DATA_CHAN);
-    dma_channel_wait_for_finish_blocking((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN);
+void __time_critical_func(psram_wait_for_dma)(void) {
+    while (pio_qspi_dma_active())
+        tight_loop_contents();
+    __dmb();
 }
 
 static void psram_run_tests(void) {
@@ -120,7 +125,7 @@ static void psram_run_tests(void) {
     uint64_t start = time_us_64();
 
     for (size_t test = 0; test < NUM_TESTS; ++test) {
-        printf("Start PSRAM test %d\n", test);
+        printf("Start PSRAM test %zu\n", test);
         psram_tests[test](buf_write);
 
         uint32_t addr = 0;
@@ -134,7 +139,7 @@ static void psram_run_tests(void) {
             psram_wait_for_dma();
 
             if (memcmp(buf_write, buf_read, TEST_BLOCK_SIZE) != 0) {
-                printf("test %d cycle %d\n", test, i);
+                printf("test %zu cycle %zu\n", test, i);
                 fatal("PSRAM failed test");
             }
 

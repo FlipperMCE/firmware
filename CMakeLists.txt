@@ -13,8 +13,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 add_compile_options(-Wall -Wextra -Wconversion)
 
-option(FLIPPERMCE_WITH_GUI   "Build FlipperMCE with GUI support" ON)
-option(FLIPPERMCE_OLED_DMA   "Use experimental DMA transfers for OLED frames" OFF)
+option(FLIPPERMCE_OLED_DMA   "Use DMA transfers for OLED frames" ON)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
 option(FLIPPERMCE_USB_MSC "Enable temporary USB mass storage" OFF)
 
@@ -88,7 +87,6 @@ set_target_properties(${TARGET_NAME} PROPERTIES PICO_TARGET_LINKER_SCRIPT ${CMAK
 add_library(flippermce_common STATIC
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/util.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/debug.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/input.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/settings.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/bigmem.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/card_config.c)
@@ -130,24 +128,7 @@ if(FLIPPERMCE_USB_MSC)
     target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id)
 endif()
 
-if (FLIPPERMCE_WITH_GUI)
-    target_compile_definitions(flippermce_common PUBLIC "WITH_GUI=1")
-    target_sources(flippermce_common PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/gui.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/oled.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui_menu.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui_theme_mono.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/splash.c)
-    target_link_libraries(flippermce_common
-                PUBLIC
-                    lvgl::lvgl
-                PRIVATE
-                    ssd1306)
-    if (FLIPPERMCE_OLED_DMA)
-        target_compile_definitions(flippermce_common PRIVATE FLIPPERMCE_OLED_DMA=1)
-        target_link_libraries(flippermce_common PRIVATE hardware_dma)
-    endif()
-endif()
+add_subdirectory(src/gui)
 
 if (FLIPPERMCE)
     target_compile_definitions(flippermce_common PUBLIC "FLIPPER=1")

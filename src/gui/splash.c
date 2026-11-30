@@ -279,12 +279,6 @@ uint8_t splash_img[(DISPLAY_HEIGHT * DISPLAY_WIDTH / 8) + 8] = {
 bool splash_game_image_available = false;
 
 
-void splash_init(void) {
-    const uint8_t *stored = (const uint8_t *)(XIP_BASE + FLASH_OFF_SPLASH);
-    if (stored[sizeof(splash_img)] == 0x00)
-        memcpy(splash_img, stored, sizeof(splash_img));
-}
-
 #define SPLASH_PROGRAM_SIZE \
     ((sizeof(splash_img) + 1 + FLASH_PAGE_SIZE - 1) / FLASH_PAGE_SIZE * FLASH_PAGE_SIZE)
 
@@ -293,47 +287,49 @@ _Static_assert(FLASH_OFF_SPLASH % FLASH_SECTOR_SIZE == 0 &&
                FLASH_OFF_SPLASH + FLASH_SECTOR_SIZE <= FLASH_OFF_EEPROM,
                "splash sector overlaps settings or is misaligned");
 
-static bool __not_in_flash_func(splash_write_flash)(const uint8_t *buf) {
-    if (!multicore_lockout_victim_is_initialized(1))
-        return false;
-    multicore_lockout_start_blocking();
+static void __not_in_flash_func(splash_write_flash)(const uint8_t *buf) {
+    bool lockout = multicore_lockout_victim_is_initialized(1);
+    if (lockout)
+        multicore_lockout_start_blocking();
     uint32_t ints = save_and_disable_interrupts();
     flash_range_erase(FLASH_OFF_SPLASH, FLASH_SECTOR_SIZE);
     if (buf)
         flash_range_program(FLASH_OFF_SPLASH, buf, SPLASH_PROGRAM_SIZE);
     restore_interrupts(ints);
-    multicore_lockout_end_blocking();
-    return true;
+    if (lockout)
+        multicore_lockout_end_blocking();
 }
 
-bool splash_install(void) {
+void splash_init(void) {
+    const uint8_t *stored = (const uint8_t *)(XIP_BASE + FLASH_OFF_SPLASH);
     int fd = sd_open("splash.bin", O_RDONLY);
-    if (fd < 0)
-        return false;
+    if (fd >= 0) {
+        uint8_t *buf = NULL;
+        if (sd_filesize64(fd) == sizeof(splash_img))
+            buf = calloc(1, SPLASH_PROGRAM_SIZE);
+        bool valid = buf && sd_read(fd, buf, sizeof(splash_img)) == sizeof(splash_img);
+        sd_close(fd);
 
-    uint8_t *buf = NULL;
-    if (sd_filesize64(fd) == sizeof(splash_img))
-        buf = calloc(1, SPLASH_PROGRAM_SIZE);
-    bool valid = buf && sd_read(fd, buf, sizeof(splash_img)) == sizeof(splash_img);
-    sd_close(fd);
+        if (valid) {
+            splash_write_flash(buf);
+            if (memcmp(stored, buf, SPLASH_PROGRAM_SIZE) == 0) {
+                sd_remove("splash.bin");
+                DPRINTF("Splash image loaded from SD card.\n");
+            }
+        }
+        free(buf);
+    }
 
-    bool installed = valid && splash_write_flash(buf) &&
-                     memcmp((const void *)(XIP_BASE + FLASH_OFF_SPLASH), buf, SPLASH_PROGRAM_SIZE) == 0;
-    free(buf);
-    if (!installed)
-        return false;
-
-    /* Leave the shared game-image buffer intact until boot reloads the splash. */
-    sd_remove("splash.bin");
-    DPRINTF("Splash image installed from SD card.\n");
-    return true;
+    if (stored[sizeof(splash_img)] == 0x00)
+        memcpy(splash_img, stored, sizeof(splash_img));
 }
 
 bool splash_reset_default(void) {
     const uint8_t *stored = (const uint8_t *)(XIP_BASE + FLASH_OFF_SPLASH);
     if (stored[sizeof(splash_img)] != 0x00)
         return true;
-    return splash_write_flash(NULL) && stored[sizeof(splash_img)] == 0xff;
+    splash_write_flash(NULL);
+    return stored[sizeof(splash_img)] == 0xff;
 }
 
 #if FLIPPERMCE_USB_MSC

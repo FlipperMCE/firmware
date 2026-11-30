@@ -64,7 +64,7 @@ static uint32_t cardprog_pos;
 
 static gc_cardman_state_t cardman_state;
 
-static enum { CARDMAN_CREATE, CARDMAN_OPEN, CARDMAN_IDLE, CARDMAN_SD } cardman_operation;
+static volatile enum { CARDMAN_CREATE, CARDMAN_OPEN, CARDMAN_IDLE, CARDMAN_SD } cardman_operation;
 
 static void update_encoding(void) {
     switch (cardman_state) {
@@ -557,7 +557,7 @@ void gc_cardman_open(void) {
     log(LOG_INFO, "Open Finished!\n");
 }
 
-static bool close_card_file(void) {
+bool gc_cardman_close(void) {
     if (gc_cardman_fd < 0)
         return true;
     bool closed = sd_close(gc_cardman_fd) == 0;
@@ -567,17 +567,6 @@ static bool close_card_file(void) {
     memset(gc_available_segments, 0, sizeof(gc_available_segments));
     return closed;
 }
-
-void gc_cardman_close(void) {
-    gc_cardman_flush();
-    close_card_file();
-}
-
-#if FLIPPERMCE_USB_MSC
-bool gc_cardman_close_synced(void) {
-    return close_card_file();
-}
-#endif
 
 bool gc_cardman_set_channel(uint16_t chan_num) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);

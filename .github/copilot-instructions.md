@@ -7,7 +7,7 @@ This guide helps AI agents understand the essential patterns and workflows for c
 FlipperMCE is a memory card emulator firmware targeting RP2040-based hardware. Key components:
 
 - Core emulation logic in `src/gc/gc_cardman.c` and related files
-- UI/display handling via OLED screen (`src/oled.c`, `src/gui.c`)
+- UI/display handling via OLED screen (`src/gui/oled.c`, `src/gui/gui.c`, `src/gui/gui_menu.c`)
 - Settings management and configuration parsing (`src/settings.c`)
 - Hardware interfaces for GPIO, PSRAM, and SD card access
 - Game database handling (`database/` directory)
@@ -67,7 +67,7 @@ FlipperMCE is a memory card emulator firmware targeting RP2040-based hardware. K
 3. Verify proper card size selection
 
 ### UI Changes
-1. Modify `src/gui.c` and related files
+1. Modify `src/gui/gui.c` for screen behavior or `src/gui/gui_menu.c` for menus
 2. Test across different screen orientations (FlippedScreen setting)
 3. Ensure memory-efficient rendering
 

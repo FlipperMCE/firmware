@@ -4,9 +4,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-#if WITH_GUI
 #include "oled.h"
-#endif
 #include "pico/platform.h"
 
 const char *log_level_str[] = {
@@ -55,13 +53,11 @@ void fatal(const char *format, ...) {
     va_end(args);
 
     printf("%s\n", buf);
-#if WITH_GUI
     static int fatal_reentry;
     if (!fatal_reentry) {
         fatal_reentry = 1;
         oled_show_error(buf);
     }
-#endif
 
     while (1) {
     }

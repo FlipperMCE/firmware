@@ -122,9 +122,9 @@ Practical notes
 
 Press both buttons to open the menu. **Tap action** selects whether a short press changes the channel or the card. Holding either button changes the other one. Under **Display**, **Dim after** and **Auto off** have independent timers. A button press or a card write restores brightness. These preferences are stored on the device.
 
-For a custom boot image, export `splash.bin` with `misc/splashgen.html`, copy it to the microSD root, and select **Display → Install Splash**. **Display → Reset Splash** restores the built-in image after confirmation. Both actions take effect at the next boot. The generator also exports a standalone splash UF2 or combines it with a FlipperMCE firmware UF2.
+For a custom boot image, export `splash.bin` with `misc/splashgen.html`, copy it to the microSD root, and restart FlipperMCE. The firmware installs the image at startup and removes the file after verifying the flash write. **Display → Reset Splash** restores the built-in image on the next boot. The generator also exports a standalone splash UF2 or combines it with a FlipperMCE firmware UF2.
 
-OLED DMA is available for hardware testing via `-DFLIPPERMCE_OLED_DMA=ON`. Standard builds use blocking OLED transfers.
+OLED transfers use DMA by default. Build with `-DFLIPPERMCE_OLED_DMA=OFF` to use blocking transfers.
 
 ### USB serial commands
 

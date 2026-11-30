@@ -8,6 +8,6 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror \
   "$root/src/usb/usb_storage.c" "$root/tests/msc/test_usb_storage.c" -o "$bin"
 "$bin"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -DFLIPPERMCE_USB_MSC=1 \
-  -I"$root/tests/msc/include" -I"$root/src/usb" -I"$root/src/gc" -I"$root/src" \
+  -I"$root/tests/msc/include" -I"$root/src/usb" -I"$root/src/gc" -I"$root/src" -I"$root/src/gui" \
   "$root/src/usb/usb_mass.c" "$root/tests/msc/test_usb_handoff.c" -o "$bin"
 "$bin"

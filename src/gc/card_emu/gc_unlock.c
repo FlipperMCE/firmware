@@ -5,6 +5,7 @@
 #include "card_emu/gc_mc_data_interface.h"
 #include "gc_memory_card.h"
 #include "gc_mc_internal.h"
+#include "util.h"
 #include "hardware/dma.h"
 #include "hardware/pio.h"
 #include "hardware/timer.h"
@@ -150,7 +151,8 @@ void __time_critical_func(mc_unlock_stage_0)(uint32_t offset_u32) {
     // Request Page 0 already for 2nd stage
     gc_mc_data_interface_setup_read_page(0, false);
 
-    while (dma_channel_is_busy(DMA_WAIT_CHAN)); // Wait for DMA to complete
+    if (!gc_mc_wait_dma(DMA_WAIT_CHAN) || reset)
+        return;
 
     while (gc_receive(&_) != RECEIVE_RESET) {
         initial_length_u32++;
@@ -173,7 +175,9 @@ void __time_critical_func(mc_unlock)(void) {
         gc_receiveOrNextCmd(&offset[2]);
         gc_receiveOrNextCmd(&offset[3]);
 
-        dma_channel_start(DMA_WAIT_CHAN);
+        dma_channel_set_trans_count(DMA_WAIT_CHAN, GC_MC_LATENCY_BYTES, false);
+        if (!gc_mc_start_dma(DMA_WAIT_CHAN))
+            return;
         //log(LOG_TRACE, "Starting Unlock\n");
 
         offset_u32 = ((offset[0] << 29) & 0x60000000) | ((offset[1] << 21) & 0x1FE00000) | ((offset[2] << 19) & 0x00180000) | ((offset[3] << 12) & 0x0007F000);
@@ -190,14 +194,15 @@ void __time_critical_func(mc_unlock)(void) {
                 *d_pu8 = (uint8_t*)&d,
                 *e_pu8 = (uint8_t*)&e;
         uint8_t flash_id[12] = {0x00};
-        unlock_stage++;
         gc_receiveOrNextCmd(&offset[1]);
         gc_receiveOrNextCmd(&offset[0]);
         offset_u32 = ((offset[1] << 24) & 0xFF000000) | ((offset[0] << 16) & 0x00FF0000);
         gc_receiveOrNextCmd(&_);
         gc_receiveOrNextCmd(&_);
 
-        dma_channel_start(DMA_WAIT_CHAN);
+        dma_channel_set_trans_count(DMA_WAIT_CHAN, GC_MC_LATENCY_BYTES, false);
+        if (!gc_mc_start_dma(DMA_WAIT_CHAN))
+            return;
 
 
         log(LOG_TRACE, "Unlock Msg2: Decoded Offset is %08x / %02x\n", initial_offset_u32, initial_length_u32);
@@ -222,7 +227,8 @@ void __time_critical_func(mc_unlock)(void) {
         update_cipher(&card_cipher, 32);
         e = 0x00000000 ^ card_cipher;
 
-        while (dma_channel_is_busy(DMA_WAIT_CHAN)) {tight_loop_contents();}; // Wait for DMA to complete
+        if (!gc_mc_wait_dma(DMA_WAIT_CHAN) || reset)
+            return;
 
         gc_mc_respond(a_pu8[3]);
         gc_mc_respond(a_pu8[2]);
@@ -268,7 +274,8 @@ void __time_critical_func(mc_unlock)(void) {
         while (gc_receive(&_) != RECEIVE_RESET) {
             len++;
         }
-        update_cipher(&card_cipher,((len + GC_MC_LATENCY_CYCLES) << 3) + 1);
+        update_cipher(&card_cipher,((len + GC_MC_LATENCY_BYTES) << 3) + 1);
+        unlock_stage = 2;
 
         log(LOG_TRACE, "Unlock Msg2: Serial is %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x  \n",
             flash_id[0], flash_id[1], flash_id[2], flash_id[3],

@@ -25,6 +25,5 @@ extern bool gc_mmceman_block_write_idle(void);
 extern void gc_mmceman_block_task(void);
 extern void gc_mmceman_block_init(void);
 extern bool gc_mmceman_block_idle(void);
-extern void gc_mmceman_block_finish_transfer(void);
 
 #endif // GC_MMCEMAN_BLOCK_COMMANDS_H
