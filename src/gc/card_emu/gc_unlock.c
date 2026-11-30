@@ -9,7 +9,7 @@
 #include "hardware/dma.h"
 #include "hardware/pio.h"
 #include "hardware/timer.h"
-#include "pico/platform.h"
+#include "pico.h"
 
 #if LOG_LEVEL_GC_UL == 0
 #define log(x...)

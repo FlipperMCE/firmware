@@ -3,7 +3,7 @@
 #include <inttypes.h>
 #include "hardware/sync.h"
 #include "hardware/timer.h"
-#include "pico/platform.h"
+#include "pico.h"
 
 #include "util.h"
 
@@ -32,8 +32,6 @@ int gc_dirty_get_marked(void);
 void gc_dirty_mark(uint32_t sector);
 void gc_dirty_task(void);
 
-#if FLIPPERMCE_USB_MSC
 bool gc_dirty_empty(void);
-#endif
 
 extern int gc_dirty_activity;

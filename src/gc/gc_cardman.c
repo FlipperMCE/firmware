@@ -12,7 +12,7 @@
 #include "game_db/game_db.h"
 #include "hardware/timer.h"
 
-#include "pico/platform.h"
+#include "pico.h"
 #include "gc_dirty.h"
 #include "psram/psram.h"
 
@@ -42,7 +42,8 @@ static int32_t segment_count = -1;
 uint8_t gc_available_segments[SEGMENT_COUNT_4MB / 8];  // bitmap
 
 static uint8_t flushbuf[SEGMENT_SIZE];
-int gc_cardman_fd = -1;
+static int gc_cardman_fd = -1;
+static char open_path[CARD_HOME_LENGTH + 2 * MAX_FOLDER_NAME_LENGTH + sizeof("-65535.raw")];
 
 static int32_t current_read_segment = 0, priority_segment = -1;
 
@@ -147,7 +148,7 @@ static bool try_set_game_id_card() {
     card_config_get_card_folder(full_id, folder_name, sizeof(folder_name));
     if (folder_name[0] == 0x00) {
         memset(folder_name, 0x00, sizeof(folder_name));
-        strlcpy(folder_name, full_id, sizeof(full_id));
+        strlcpy(folder_name, full_id, sizeof(folder_name));
     }
 
     return true;
@@ -199,7 +200,13 @@ static bool try_set_prev_named_card() {
     return ret;
 }
 
+static void reopen_image(void) {
+    if (gc_cardman_fd < 0 && open_path[0])
+        gc_cardman_fd = sd_open(open_path, O_RDWR);
+}
+
 int gc_cardman_write_segment(int segment, void *buf512) {
+    reopen_image();
     if (gc_cardman_fd < 0)
         return -1;
 
@@ -477,35 +484,36 @@ static void gc_cardman_continue(void) {
 }
 
 void gc_cardman_open(void) {
-    char path[256];
-
     needs_update = false;
+    current_read_segment = 0;
+    priority_segment = -1;
+    memset(gc_available_segments, 0, sizeof(gc_available_segments));
 
     sd_init(false);
     ensuredirs();
 
-    snprintf(path, sizeof(path), "%s/%s/%s-%d.raw", cardhome, folder_name, folder_name, card_chan);
+    snprintf(open_path, sizeof(open_path), "%s/%s/%s-%d.raw", cardhome, folder_name, folder_name, card_chan);
     /* this is ok to do on every boot because it wouldn't update if the value is the same as currently stored */
     settings_set_gc_last_card((uint8_t)cardman_state, card_idx, card_chan, folder_name);
     update_encoding();
 
-    log(LOG_INFO, "Switching to card path = %s\n", path);
+    log(LOG_INFO, "Switching to card path = %s\n", open_path);
     gc_mc_data_interface_card_changed();
 
-    if (!sd_exists(path)) {
+    if (!sd_exists(open_path)) {
         card_size = card_config_get_gc_cardsize(folder_name, folder_name) * 1024 * 1024 / 8;
         if (card_size == 0U) {
             card_size = settings_get_gc_cardsize() * 1024 * 1024 / 8;
         }
         cardman_operation = CARDMAN_CREATE;
-        gc_cardman_fd = sd_open(path, O_RDWR | O_CREAT | O_TRUNC);
+        gc_cardman_fd = sd_open(open_path, O_RDWR | O_CREAT | O_TRUNC);
         cardman_segments_done = 0;
         cardprog_pos = 0;
 
         if (gc_cardman_fd < 0)
-            fatal("cannot open for creating new card (%s), size %d", path, card_size);
+            fatal("cannot open for creating new card (%s), size %d", open_path, card_size);
 
-        log(LOG_INFO, "create new image at %s... ", path);
+        log(LOG_INFO, "create new image at %s... ", open_path);
 
         if (cardman_cb)
             cardman_cb(0, false);
@@ -523,7 +531,7 @@ void gc_cardman_open(void) {
         cardprog_start = time_us_64();
 
     } else {
-        gc_cardman_fd = sd_open(path, O_RDWR);
+        gc_cardman_fd = sd_open(open_path, O_RDWR);
         card_size = (uint32_t)sd_filesize(gc_cardman_fd);
         switch (card_size) {
             case 0x80000: // 0.5 MB / 4 MBit
@@ -557,15 +565,31 @@ void gc_cardman_open(void) {
     log(LOG_INFO, "Open Finished!\n");
 }
 
-bool gc_cardman_close(void) {
-    if (gc_cardman_fd < 0)
+/* Core 1 has either exited or is waiting in SET_ACCESS_MODE. */
+bool gc_cardman_close(bool unmount) {
+    if (!unmount && !open_path[0])
         return true;
-    bool closed = sd_close(gc_cardman_fd) == 0;
-    gc_cardman_fd = -1;
-    current_read_segment = 0;
-    priority_segment = -1;
-    memset(gc_available_segments, 0, sizeof(gc_available_segments));
-    return closed;
+
+    reopen_image();
+    if ((open_path[0] && gc_cardman_fd < 0)
+        || !gc_mc_data_interface_flush() || !sd_sync_cache())
+        return false;
+
+    if (gc_cardman_fd >= 0) {
+        bool closed = sd_close(gc_cardman_fd) == 0;
+        gc_cardman_fd = -1;
+        if (!closed) {
+            reopen_image();
+            return false;
+        }
+    }
+    if (unmount && !sd_unmount_checked()) {
+        reopen_image();
+        return false;
+    }
+
+    open_path[0] = '\0';
+    return true;
 }
 
 bool gc_cardman_set_channel(uint16_t chan_num) {
@@ -596,14 +620,21 @@ void gc_cardman_prev_channel(void) {
 }
 
 
-bool gc_cardman_set_idx(uint16_t idx_num) {
+bool gc_cardman_set_idx(uint16_t idx_num, uint16_t channel) {
     if (idx_num < IDX_MIN || idx_num == UINT16_MAX)
         return false;
-    if (idx_num != card_idx || cardman_state != GC_CM_STATE_NORMAL || card_chan != CHAN_MIN) {
+    char new_folder[MAX_FOLDER_NAME_LENGTH];
+    snprintf(new_folder, sizeof(new_folder), "Card%d", idx_num);
+    if (channel && channel > card_config_get_max_channels(new_folder, new_folder))
+        return false;
+    if (channel == 0)
+        channel = CHAN_MIN;
+
+    if (idx_num != card_idx || cardman_state != GC_CM_STATE_NORMAL || card_chan != channel) {
         card_idx = idx_num;
-        card_chan = CHAN_MIN;
+        card_chan = channel;
         cardman_state = GC_CM_STATE_NORMAL;
-        snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
+        strcpy(folder_name, new_folder);
         needs_update = true;
     }
     return true;
@@ -661,26 +692,31 @@ int gc_cardman_get_channel(void) {
     return card_chan;
 }
 
-void gc_cardman_set_gameid(const char *const card_game_id, const char *const region) {
-    if (!settings_get_gc_game_id())
-        return;
+bool gc_cardman_set_gameid(const char *card_game_id, const char *region, uint16_t channel) {
+    if (!settings_get_gc_game_id() || !card_game_id[0])
+        return false;
 
-    char new_folder_name[MAX_FOLDER_NAME_LENGTH] = {};
-    if (card_game_id[0]) {
-        char full_game_id[16] = {0};
-        snprintf(full_game_id, sizeof(full_game_id), "DL-DOL-%c%c%c%c-%s", card_game_id[0], card_game_id[1], card_game_id[2], card_game_id[3], region);
-        card_config_get_card_folder(full_game_id, new_folder_name, sizeof(new_folder_name));
-        if (new_folder_name[0] == 0x00)
-            snprintf(new_folder_name, sizeof(new_folder_name), "DL-DOL-%c%c%c%c-%s", card_game_id[0], card_game_id[1], card_game_id[2], card_game_id[3], region);
-        log(LOG_TRACE, "Folder: %s\n", new_folder_name);
-        if ((strcmp(new_folder_name, folder_name) != 0) || (GC_CM_STATE_GAMEID != cardman_state)) {
-            card_idx = GC_CARD_IDX_SPECIAL;
-            cardman_state = GC_CM_STATE_GAMEID;
-            card_chan = CHAN_MIN;
-            memcpy(folder_name, new_folder_name, sizeof(folder_name));
-            needs_update = true;
-        }
+    char full_game_id[16];
+    char new_folder[MAX_FOLDER_NAME_LENGTH] = {};
+    snprintf(full_game_id, sizeof(full_game_id), "DL-DOL-%.4s-%s", card_game_id, region);
+    card_config_get_card_folder(full_game_id, new_folder, sizeof(new_folder));
+    if (!new_folder[0])
+        strcpy(new_folder, full_game_id);
+    if (channel && channel > card_config_get_max_channels(new_folder, new_folder))
+        return false;
+
+    log(LOG_TRACE, "Folder: %s\n", new_folder);
+    if (strcmp(new_folder, folder_name) != 0 || GC_CM_STATE_GAMEID != cardman_state) {
+        card_idx = GC_CARD_IDX_SPECIAL;
+        cardman_state = GC_CM_STATE_GAMEID;
+        card_chan = channel ? channel : CHAN_MIN;
+        strcpy(folder_name, new_folder);
+        needs_update = true;
+    } else if (channel && card_chan != channel) {
+        card_chan = channel;
+        needs_update = true;
     }
+    return true;
 }
 
 void gc_cardman_set_progress_cb(cardman_cb_t func) {
@@ -721,26 +757,29 @@ bool gc_cardman_needs_update(void) {
 }
 
 bool __time_critical_func(gc_cardman_is_accessible)(void) {
-    return true;
+    return open_path[0] != '\0';
 }
 
 bool gc_cardman_is_idle(void) {
     return cardman_operation == CARDMAN_IDLE;
 }
 
-bool gc_cardman_is_sd_mode(void) {
+bool __time_critical_func(gc_cardman_is_sd_mode)(void) {
     return cardman_operation == CARDMAN_SD;
 }
 
-void gc_cardman_set_sd_mode(bool sd_mode) {
+bool gc_cardman_set_sd_mode(bool sd_mode) {
     if (sd_mode) {
-        gc_cardman_close();
-        sd_unmount();
+        if (!gc_cardman_close(true))
+            return false;
         cardman_operation = CARDMAN_SD;
     } else {
-        sd_init(true);
+        if (!sd_sync_device() || !sd_remount())
+            return false;
         needs_update = true;
+        cardman_operation = CARDMAN_IDLE;
     }
+    return true;
 }
 
 void gc_cardman_init(void) {

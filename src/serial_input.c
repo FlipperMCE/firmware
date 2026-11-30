@@ -37,9 +37,38 @@ void serial_input_reset(void) {
 }
 #endif
 
-static void select_card(uint8_t command, const char *arg) {
+/* Match GUI-v2's optional `channel <idx>` on card and game selections. */
+static bool optional_channel(char *arg, uint16_t *channel) {
+    *channel = 0;
+    char *suffix = strchr(arg, ' ');
+    if (!suffix)
+        return true;
+    *suffix++ = '\0';
+    while (*suffix == ' ')
+        ++suffix;
+    if (strncmp(suffix, "channel ", 8))
+        return false;
+    suffix += 8;
+    while (*suffix == ' ')
+        ++suffix;
+    if (!isdigit((unsigned char)*suffix))
+        return false;
+    char *end;
+    unsigned long value = strtoul(suffix, &end, 10);
+    if (*end || value < 1 || value > 255)
+        return false;
+    *channel = (uint16_t)value;
+    return true;
+}
+
+static void select_card(uint8_t command, char *arg) {
     while (*arg == ' ')
         ++arg;
+    uint16_t channel = 0;
+    if (command == MMCEMAN_CMDS_SET_CARD && !optional_channel(arg, &channel)) {
+        puts("ERR expected optional channel NUMBER (1-255)");
+        return;
+    }
     uint8_t mode = MMCEMAN_MODE_NUM;
     uint16_t number = 0;
     if (!strcmp(arg, "next") || !strcmp(arg, "up") || !strcmp(arg, "+"))
@@ -60,9 +89,7 @@ static void select_card(uint8_t command, const char *arg) {
         }
         number = (uint16_t)value;
     }
-    if (!gc_mmceman_serial_ready())
-        puts("ERR busy or unavailable");
-    else if (!gc_mmceman_serial_select(command, mode, number))
+    if (!gc_mmceman_serial_select(command, mode, number, channel))
         puts("ERR selection rejected or busy");
     else
         puts("OK selection requested");
@@ -137,6 +164,7 @@ static void command(char *s) {
 #endif
         puts("help | version | status | ls [PATH] | stat PATH");
         puts("card next|prev|NUMBER | channel next|prev|NUMBER | game ID");
+        puts("set card NUMBER [channel NUMBER] | set game ID [channel NUMBER]");
 #if DEBUG_USB_UART
         puts("Debug commands: reset bl|dev (legacy blr/rrr)");
 #endif
@@ -164,15 +192,14 @@ static void command(char *s) {
     } else if (!strcmp(s, "ch+") || !strcmp(s, "ch-")) {
         select_card(MMCEMAN_CMDS_SET_CHANNEL, s + 2);
     } else if (!strncmp(s, "game ", 5)) {
-        const char *id = s + 5;
-        bool valid = strlen(id) == 4;
+        char *id = s + 5;
+        uint16_t channel = 0;
+        bool valid = optional_channel(id, &channel) && strlen(id) == 4;
         for (size_t i = 0; valid && i < 4; ++i)
             valid = (id[i] >= 'A' && id[i] <= 'Z') || (id[i] >= '0' && id[i] <= '9');
         if (!valid)
-            puts("ERR game ID must be four uppercase letters or digits");
-        else if (!gc_mmceman_serial_ready())
-            puts("ERR busy or unavailable");
-        else if (!gc_mmceman_serial_select_game(id))
+            puts("ERR expected four uppercase letters or digits, optionally channel NUMBER (1-255)");
+        else if (!gc_mmceman_serial_select_game(id, channel))
             puts("ERR game ID rejected or busy");
         else
             puts("OK selection requested");

@@ -5,7 +5,8 @@
 #include <string.h>
 
 #include "pico/critical_section.h"
-#include "pico/platform.h"
+#include "pico.h"
+#include "hardware/timer.h"
 #include "gc_mc_data_interface.h"
 #include "bigmem.h"
 
@@ -109,11 +110,14 @@ bool __time_critical_func(gc_mc_data_interface_write_mc)(uint32_t addr, void *bu
     return true;
 }
 
-void gc_mc_data_interface_flush(void) {
-    /* The previous task may predate the last write accepted before card exit. */
-    do {
+bool gc_mc_data_interface_flush(void) {
+    uint64_t deadline = time_us_64() + 1000000;
+    while (!gc_dirty_empty()) {
+        if (time_us_64() >= deadline)
+            return false;
         gc_mc_data_interface_task();
-    } while (gc_dirty_activity > 0);
+    }
+    return true;
 }
 
 bool __time_critical_func(gc_mc_data_interface_erase)(uint32_t addr) {

@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "pico/platform.h"
+#include "pico.h"
 
 #include "debug.h"
 #include "sd.h"

@@ -1,0 +1,54 @@
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define PICO_ERROR_TIMEOUT (-1)
+#define O_RDONLY 0
+static const char *input;
+static unsigned calls;
+static uint16_t selected, selected_channel;
+static bool ready = true;
+static const char *flippermce_version = "test", *flippermce_variant = "test";
+static int getchar_timeout_us(unsigned timeout) { (void)timeout; return *input ? *input++ : -1; }
+static int gc_cardman_get_idx(void) { return 1; }
+static int gc_cardman_get_channel(void) { return 1; }
+static const char *gc_cardman_get_folder_name(void) { return "Card1"; }
+static int sd_open(const char *path, int flags) { (void)path; (void)flags; return -1; }
+static bool sd_is_dir(int fd) { (void)fd; return false; }
+static uint64_t sd_filesize64(int fd) { (void)fd; return 0; }
+static int sd_iterate_dir(int fd, int previous) { (void)fd; (void)previous; return -1; }
+static void sd_get_name(int fd, char *name, size_t size) { (void)fd; (void)name; (void)size; }
+static void sd_close(int fd) { (void)fd; }
+#include "../../src/serial_input.c"
+bool gc_mmceman_serial_ready(void) { return ready; }
+bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
+    (void)command; (void)mode;
+    if (!ready) return false;
+    ++calls; selected = number; selected_channel = channel; return true;
+}
+bool gc_mmceman_serial_select_game(const char *id, uint16_t channel) {
+    if (!ready) return false;
+    assert(!strcmp(id, "GZLE"));
+    ++calls; selected_channel = channel; return true;
+}
+static void run(const char *text) {
+    input = text;
+    while (*input) serial_input_task();
+}
+int main(void) {
+    run("set card 12 channel 3\r\n");
+    assert(calls == 1 && selected == 12 && selected_channel == 3);
+    run("set game GZLE channel 255\n");
+    assert(calls == 2 && selected_channel == 255);
+    run("set card 5\n");
+    assert(calls == 3 && selected == 5 && selected_channel == 0);
+    run("set card 5 channel 0\nset game GZLE channel 256\nset card 5 channel 2 extra\n");
+    run("set card 5 nope 2\nset game GZLE channel -1\nchannel 1 channel 2\n");
+    assert(calls == 3);
+    ready = false;
+    run("set card 5 channel 2\nset game GZLE channel 2\n");
+    assert(calls == 3);
+    puts("CDC command tests passed");
+    return 0;
+}

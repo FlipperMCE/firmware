@@ -1,16 +1,15 @@
 #include "usb_mass.h"
+#include "gc_cardman.h"
+#include "settings.h"
 
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 
-static uint64_t now;
 static bool worker_running = true, exi_idle = true, console_raw, dirty, pending_mmce;
 static bool mounted = true, card_open = true, usb_raw, attached = true, ejected;
 static bool cache_ok = true, close_ok = true, unmount_ok = true, remount_ok = true;
-static unsigned card_opens, flush_tasks, denials, mount_errors;
-
-uint64_t time_us_64(void) { return now; }
+static unsigned card_opens, settings_loads, denials, mount_errors;
 
 bool gc_mmceman_storage_idle(void) {
     return mounted && card_open && !console_raw && !pending_mmce && !dirty;
@@ -30,34 +29,29 @@ void gc_memory_card_enter(void) {
     worker_running = true;
 }
 
-bool gc_dirty_empty(void) { assert(!worker_running); return !dirty; }
+bool gc_cardman_close(bool unmount) {
+    assert(unmount && !worker_running && mounted && card_open && !usb_raw);
+    if (dirty || !cache_ok || !close_ok || !unmount_ok)
+        return false;
 
-void gc_mc_data_interface_task(void) {
-    assert(!worker_running && mounted && card_open && !usb_raw);
-    ++flush_tasks;
+    card_open = false;
+    mounted = false;
+    return true;
 }
 
-bool gc_cardman_close(void) {
-    assert(!worker_running && mounted && card_open && !dirty && !usb_raw);
-    card_open = false;
-    return close_ok;
+void settings_load_sd(void) {
+    assert(!worker_running && mounted && !card_open && !usb_raw && !attached);
+    ++settings_loads;
 }
 
 void gc_open_card(void) {
     assert(!worker_running && mounted && !card_open && !usb_raw);
+    assert(settings_loads == card_opens + 1);
     ++card_opens;
     card_open = true;
 }
 
 uint32_t sd_sector_count(void) { assert(!worker_running && mounted); return 16; }
-bool sd_sync_cache(void) { assert(!worker_running && mounted && !dirty && !usb_raw); return cache_ok; }
-bool sd_unmount_checked(void) {
-    assert(!worker_running && mounted && !card_open && !usb_raw);
-    if (unmount_ok)
-        mounted = false;
-    return unmount_ok;
-}
-
 bool sd_sync_device(void) { assert(!worker_running && !mounted && !attached && !usb_raw); return true; }
 bool sd_remount(void) {
     assert(!worker_running && !mounted && !attached && !usb_raw);
@@ -99,11 +93,10 @@ static void assert_running(void) {
 }
 
 static void fail_close_or_unmount(void) {
-    unsigned before = card_opens;
     request_and_stop();
     usb_mass_task();
     assert_running();
-    assert(card_opens == before + 1);
+    assert(card_opens == 0 && settings_loads == 0);
 }
 
 int main(void) {
@@ -128,9 +121,6 @@ int main(void) {
 
     request_and_stop();
     dirty = true;
-    usb_mass_task();
-    assert(!worker_running && mounted && !usb_raw && flush_tasks == 1);
-    now += 1000001;
     usb_mass_task();
     assert(dirty);
     assert_running();
@@ -164,6 +154,7 @@ int main(void) {
     remount_ok = false;
     usb_mass_task();
     assert(!usb_raw && !mounted && !card_open && !worker_running && mount_errors == 1);
+    assert(settings_loads == 0);
 
     assert(!usb_mass_request() && usb_mass_retry_mount());
     remount_ok = true;
@@ -176,5 +167,6 @@ int main(void) {
     usb_mass_task();
     assert_running();
 
+    assert(settings_loads == 2 && card_opens == 2);
     puts("USB storage handoff tests passed");
 }

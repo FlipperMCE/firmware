@@ -11,7 +11,6 @@
 #include "hardware/timer.h"
 #include "mmceman/gc_mmceman_block_commands.h"
 #include "pico/time.h"
-#include "sd.h"
 #include "settings.h"
 
 #include "gui.h"
@@ -21,7 +20,7 @@
 
 #include "input.h"
 
-#include "pico/platform.h"
+#include "pico.h"
 
 #if LOG_LEVEL_MMCEMAN == 0
 #define log(x...)
@@ -45,18 +44,34 @@ char mmceman_gameid[251] = {0x00};
 char mmceman_game_name[64] = {0x00};
 static uint64_t mmceman_switching_timeout = 0;
 
-static void select_game(const char *requested_id) {
+static bool select_game(const char *requested_id, uint16_t channel) {
     const char *game_id;
     const char *region;
+    char previous_id[5] = {0};
+    char previous_name[sizeof(mmceman_game_name)];
+    if (channel) {
+        game_db_get_current_id(&game_id, &region);
+        if (game_id)
+            memcpy(previous_id, game_id, sizeof(previous_id) - 1);
+        game_db_get_current_name(previous_name, sizeof(previous_name));
+    }
+
     game_db_update_game(requested_id);
     game_db_get_current_id(&game_id, &region);
-    if (game_id && region)
-        gc_cardman_set_gameid(game_id, region);
+    if (game_id && region && gc_cardman_set_gameid(game_id, region, channel))
+        return true;
+
+    if (channel) {
+        game_db_update_game(previous_id);
+        if (previous_name[0] && strcmp(previous_name, mmceman_game_name) == 0)
+            game_db_set_game_name(mmceman_game_name);
+    }
+    return false;
 }
 
 bool gc_mmceman_storage_idle(void) {
     return mmceman_cmd == 0 && gc_cardman_is_idle() && !gc_cardman_needs_update() &&
-           !gc_mmceman_block_get_sd_mode() && gc_mmceman_block_idle() &&
+           !gc_cardman_is_sd_mode() && gc_mmceman_block_idle() &&
            !gc_mc_data_interface_write_occured() && !gc_dirty_activity;
 }
 
@@ -64,12 +79,14 @@ bool gc_mmceman_serial_ready(void) {
     return gc_mmceman_storage_idle() && !input_is_any_down();
 }
 
-bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number) {
+bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
     if (mode > MMCEMAN_MODE_PREV || !gc_mmceman_serial_ready())
+        return false;
+    if (channel && (command != MMCEMAN_CMDS_SET_CARD || mode != MMCEMAN_MODE_NUM))
         return false;
     if (command == MMCEMAN_CMDS_SET_CARD) {
         if (mode == MMCEMAN_MODE_NUM)
-            return gc_cardman_set_idx(number);
+            return gc_cardman_set_idx(number, channel);
         if (mode == MMCEMAN_MODE_NEXT)
             gc_cardman_next_idx();
         else
@@ -87,11 +104,10 @@ bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number) {
     return true;
 }
 
-bool gc_mmceman_serial_select_game(const char *game_id) {
+bool gc_mmceman_serial_select_game(const char *game_id, uint16_t channel) {
     if (!gc_mmceman_serial_ready() || !settings_get_gc_game_id())
         return false;
-    select_game(game_id);
-    return true;
+    return select_game(game_id, channel);
 }
 
 void gc_mmceman_task(void) {
@@ -99,7 +115,7 @@ void gc_mmceman_task(void) {
         switch (mmceman_cmd) {
             case MMCEMAN_CMDS_SET_CARD:
                 if (mmceman_mode == MMCEMAN_MODE_NUM) {
-                    gc_cardman_set_idx(mmceman_cnum);
+                    gc_cardman_set_idx(mmceman_cnum, 0);
                     log(LOG_INFO, "set num idx\n");
                 } else if (mmceman_mode == MMCEMAN_MODE_NEXT) {
                     gc_cardman_next_idx();
@@ -124,7 +140,7 @@ void gc_mmceman_task(void) {
                 break;
 
             case MMCEMAN_CMDS_SET_GAMEID:
-                select_game(mmceman_gameid);
+                select_game(mmceman_gameid, 0);
                 /* fall through */
             case MMCEMAN_CMDS_SET_GAMENAME: {
                 char game_name[64] = {0x00};
@@ -136,42 +152,43 @@ void gc_mmceman_task(void) {
                 break;
             }
 
-            case MMCEMAN_CMDS_SET_ACCESS_MODE: {
-                if (gc_mmceman_block_get_sd_mode()) {
-                    gc_mc_data_interface_flush();
-                    gc_cardman_set_sd_mode(true);
-                    gui_activate_sd_mode();
-                } else {
-                    const char* game_id;
-                    const char* region;
-                    gc_cardman_set_sd_mode(false);
-                    game_db_get_current_id(&game_id, &region);
-                    if (game_id && region) {
-                        sd_init(true);
-                        gc_cardman_set_gameid(game_id, region);
+            case MMCEMAN_CMDS_SET_ACCESS_MODE:
+                if (gc_cardman_set_sd_mode(mmceman_mode)) {
+                    if (mmceman_mode) {
+                        gui_activate_sd_mode();
+                    } else {
+                        const char *game_id;
+                        const char *region;
+                        game_db_get_current_id(&game_id, &region);
+                        if (game_id && region)
+                            gc_cardman_set_gameid(game_id, region, 0);
                     }
+                } else {
+                    log(LOG_ERROR, "%s: SD access mode transition failed\n", __func__);
                 }
-                log(LOG_INFO, "%s: set access mode\n", __func__);
                 break;
-            }
 
             default: break;
         }
 
+        __dmb();
         mmceman_cmd = 0;
     }
 
     if (gc_cardman_needs_update()
-        && (!gc_mmceman_block_get_sd_mode())
+        && gc_cardman_is_idle()
         && (mmceman_switching_timeout < time_us_64())
         && !input_is_any_down()
         && gc_memory_card_exit()) {
 
         log(LOG_INFO, "%s Switching card now\n", __func__);
 
-        // close old card
-        gc_mc_data_interface_flush();
-        gc_cardman_close();
+        if (!gc_cardman_close(false)) {
+            log(LOG_ERROR, "%s: could not persist the current card\n", __func__);
+            mmceman_switching_timeout = time_us_64() + 500000;
+            gc_memory_card_enter();
+            return;
+        }
 
         sleep_ms(500);
         gui_request_refresh();

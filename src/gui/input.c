@@ -25,6 +25,7 @@ static btn_t buttons[2] = {
 };
 
 static int last_pressed;
+static bool wait_button_release;
 
 static void input_scan(void) {
     static uint64_t debounce_start;
@@ -107,6 +108,8 @@ static void input_process(void) {
 void input_update_display(lv_obj_t *line) {
     static lv_point_t line_points[2] = { {0, DISPLAY_HEIGHT-1}, {0, DISPLAY_HEIGHT-1} };
     lv_obj_add_flag(line, LV_OBJ_FLAG_HIDDEN);
+    if (wait_button_release)
+        return;
 
     uint64_t timer = time_us_64();
 
@@ -146,6 +149,16 @@ void input_init(void) {
 
 void input_task(void) {
     input_scan();
+    if (wait_button_release) {
+        if (!buttons[0].raw && !buttons[1].raw && !input_is_any_down()) {
+            for (int i = 0; i < 2; ++i) {
+                buttons[i].prev_state = 0;
+                buttons[i].suppressed = 0;
+            }
+            wait_button_release = false;
+        }
+        return;
+    }
     input_process();
 }
 
@@ -157,6 +170,11 @@ int input_get_pressed(void) {
 
 void input_flush(void) {
     last_pressed = 0;
+}
+
+void input_wait_button_release(void) {
+    input_flush();
+    wait_button_release = true;
 }
 
 int input_is_down_raw(int idx) {

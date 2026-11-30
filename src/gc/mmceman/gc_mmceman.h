@@ -36,8 +36,8 @@ void gc_mmceman_task(void);
 /* Core 0 serial controls use the card manager without writing the EXI mailbox. */
 bool gc_mmceman_storage_idle(void);
 bool gc_mmceman_serial_ready(void);
-bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number);
-bool gc_mmceman_serial_select_game(const char *game_id);
+bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel);
+bool gc_mmceman_serial_select_game(const char *game_id, uint16_t channel);
 
 void gc_mmceman_set_cb(void (*cb)(void));
 

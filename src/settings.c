@@ -3,6 +3,7 @@
 #include <gc/gc_cardman.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "debug.h"
@@ -40,7 +41,7 @@ typedef struct {
 #define SETTINGS_VERSION_MAGIC             (0xAACF0000)
 #define SETTINGS_GC_FLAGS_CARD_RESTORE     (0b0000001)
 #define SETTINGS_GC_FLAGS_GAME_ID          (0b0000010)
-#define SETTINGS_GC_FLAGS_ENC              (0b0000100)  // Card Encoding Default is Japanese
+#define SETTINGS_GC_FLAGS_ENC              (0b0000100)  // Set for Japanese encoding
 #define SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY (0b0000010)
 /* Bit 2 is reserved for compatibility with older flash records. */
 #define SETTINGS_SYS_FLAGS_DIM_SHIFT       3u
@@ -57,6 +58,7 @@ static const uint8_t display_dim_delays[] = {20, 0, 10, 60};
 
 static void settings_update_part(void *settings_ptr, uint32_t sz);
 static void settings_serialize(void);
+static void settings_write_flash(void *settings_ptr, uint32_t sz);
 
 static int parse_card_configuration(void *user, const char *section, const char *name, const char *value) {
     serialized_settings_t* _s = user;
@@ -70,7 +72,7 @@ static int parse_card_configuration(void *user, const char *section, const char 
         && DIFFERS(value, ((_s->gc_flags & SETTINGS_GC_FLAGS_GAME_ID) > 0))) {
         _s->gc_flags ^= SETTINGS_GC_FLAGS_GAME_ID;
     } else if (MATCH("GC", "Encoding")
-        && (strcmp(value, "JAP") != 0) != ((_s->gc_flags & SETTINGS_GC_FLAGS_ENC) > 0)) {
+        && (strcmp(value, "JAP") == 0) != ((_s->gc_flags & SETTINGS_GC_FLAGS_ENC) > 0)) {
         _s->gc_flags ^= SETTINGS_GC_FLAGS_ENC;
     } else if (MATCH("GC", "CardSize")) {
         int size = atoi(value);
@@ -112,7 +114,7 @@ static void settings_deserialize(void) {
             settings.gc_flags       = newSettings.gc_flags;
             settings.gc_cardsize    = newSettings.gc_cardsize;
 
-            wear_leveling_write(0, &settings, sizeof(settings));
+            settings_write_flash(&settings, sizeof(settings));
         }
     }
 }
@@ -143,7 +145,7 @@ static void settings_serialize(void) {
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "GameID=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_GAME_ID) > 0) ? "ON" : "OFF");
         sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "Encoding=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_GAME_ID) > 0) ? "JAP" : "WORLD");
+        written = (size_t)snprintf(line_buffer, 256, "Encoding=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_ENC) > 0) ? "JAP" : "WORLD");
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "CardSize=%u\n", settings.gc_cardsize);
         sd_write(fd, line_buffer, written);
@@ -198,12 +200,17 @@ void settings_init(void) {
     settings_load_sd();
 }
 
-static void settings_update_part(void *settings_ptr, uint32_t sz) {
-    if (multicore_lockout_victim_is_initialized(1))
-       multicore_lockout_start_blocking();
+static void settings_write_flash(void *settings_ptr, uint32_t sz) {
+    bool lockout = multicore_lockout_victim_is_initialized(1);
+    if (lockout)
+        multicore_lockout_start_blocking();
     wear_leveling_write((uint32_t)((uint8_t*)settings_ptr - (uint8_t*)&settings), settings_ptr, sz);
-    if (multicore_lockout_victim_is_initialized(1))
+    if (lockout)
         multicore_lockout_end_blocking();
+}
+
+static void settings_update_part(void *settings_ptr, uint32_t sz) {
+    settings_write_flash(settings_ptr, sz);
     settings_serialize();
 }
 

@@ -39,6 +39,7 @@ add_subdirectory(src/gc)
 add_subdirectory(src/psram)
 add_subdirectory(ext/)
 add_subdirectory(database)
+add_subdirectory(src/gui)
 
 # FlipperMCE Main Lib
 add_executable(${TARGET_NAME}
@@ -63,6 +64,7 @@ PRIVATE
     gamedb
     flippermce_version
     flippermce_common
+    flippermce_gui
     gc_card
     sd_fat
 )
@@ -96,6 +98,9 @@ target_include_directories(flippermce_common
                     ${CMAKE_CURRENT_SOURCE_DIR}/src
                 PRIVATE )
 
+# Common code and card workers use the display and input interfaces.
+target_link_libraries(flippermce_common PUBLIC flippermce_gui)
+
 target_link_libraries(flippermce_common
                     PRIVATE
                         sd_fat
@@ -127,8 +132,6 @@ if(FLIPPERMCE_USB_MSC)
     target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
     target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id)
 endif()
-
-add_subdirectory(src/gui)
 
 if (FLIPPERMCE)
     target_compile_definitions(flippermce_common PUBLIC "FLIPPER=1")

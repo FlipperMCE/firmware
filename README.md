@@ -137,6 +137,8 @@ status
 card next|prev|NUMBER
 channel next|prev|NUMBER
 game ID
+set card NUMBER [channel NUMBER]
+set game ID [channel NUMBER]
 ls [PATH]
 stat PATH
 ```

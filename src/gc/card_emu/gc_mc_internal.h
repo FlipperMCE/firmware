@@ -4,7 +4,7 @@
 #include "debug.h"
 
 
-#include <pico/platform.h>
+#include <pico.h>
 #include <stdint.h>
 #include <stdbool.h>
 

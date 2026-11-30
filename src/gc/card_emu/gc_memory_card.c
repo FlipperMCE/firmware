@@ -13,7 +13,7 @@
 #include "mmceman/gc_mmceman_block_commands.h"
 #include "pico/critical_section.h"
 #include "pico/multicore.h"
-#include "pico/platform.h"
+#include "pico.h"
 #include "gc_mc_internal.h"
 #include "gc_unlock.h"
 #include "gc_mc_spi.pio.h"
@@ -274,12 +274,13 @@ static bool __time_critical_func(wait_for_deselect)(void) {
     return true;
 }
 
-#if FLIPPERMCE_USB_MSC
 /* Claim the exit request at the command boundary, before Core 0 can cancel it. */
 static bool __time_critical_func(exit_at_idle)(void) {
-    if (completion_scheduled || mce_interrupt_pending || (interrupt_enabled && interrupt_pending)
-        || !gpio_get(PIN_GC_SEL) || mmceman_cmd || gc_mmceman_block_get_sd_mode()
-        || !gc_mmceman_block_idle())
+    if (completion_scheduled || !gpio_get(PIN_GC_SEL) || mmceman_cmd
+        || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
+        return false;
+
+    if (mce_interrupt_pending || (interrupt_enabled && interrupt_pending))
         return false;
 
     critical_section_enter_blocking(&exit_crit);
@@ -293,7 +294,6 @@ static bool __time_critical_func(exit_at_idle)(void) {
     critical_section_exit(&exit_crit);
     return accepted;
 }
-#endif
 
 uint8_t __time_critical_func(gc_receiveFirst)(uint8_t *cmd) {
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
@@ -302,10 +302,8 @@ uint8_t __time_critical_func(gc_receiveFirst)(uint8_t *cmd) {
             return RECEIVE_EXIT;
         if (reset)
             return RECEIVE_RESET;
-#if FLIPPERMCE_USB_MSC
-        if (mc_exit_request == MC_EXIT_IDLE && exit_at_idle())
+        if (mc_exit_request != MC_EXIT_NONE && exit_at_idle())
             return RECEIVE_EXIT;
-#endif
     }
     return receive_byte(cmd);
 }
@@ -397,6 +395,9 @@ static void __time_critical_func(gc_mc_read)(void) {
 
 
 static void __time_critical_func(gc_mc_write)(void) {
+    if (!gc_cardman_is_accessible())
+        return;
+
     uint8_t data[128];
     uint8_t offset[4] = {};
     uint32_t offset_u32 = 0;
@@ -422,6 +423,9 @@ static void __time_critical_func(gc_mc_write)(void) {
 }
 
 static void __time_critical_func(mc_erase_sector)(void) {
+    if (!gc_cardman_is_accessible())
+        return;
+
     uint8_t page[2] = {};
     gc_receiveOrNextCmd(&page[1]);
     gc_receiveOrNextCmd(&page[0]);
@@ -492,29 +496,36 @@ static void __time_critical_func(notify_mce)(void) {
     }
 }
 
+static bool __time_critical_func(mc_block_receive_range)(uint32_t *sector, uint16_t *count) {
+    uint8_t byte;
+    *sector = 0;
+    *count = 0;
+    for (int i = 0; i < 4; i++) {
+        if (gc_receive(&byte) != RECEIVE_OK)
+            return false;
+        *sector = (*sector << 8) | byte;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (gc_receive(&byte) != RECEIVE_OK)
+            return false;
+        *count = (*count << 8) | byte;
+    }
+    return true;
+}
+
+static void __time_critical_func(mc_block_read_ready)(void) {
+    while (!gc_mmceman_block_read_result(&block_buffer))
+        tight_loop_contents();
+    if (block_buffer)
+        notify_mce();
+}
+
 static void __time_critical_func(mc_block_start_read)(void) {
-    uint8_t sector[4] = {};
-    uint8_t count[2] = {};
-    uint32_t *sec_u32 = (uint32_t *)sector;
-    uint16_t *count_u16 = (uint16_t *)count;
-
-    for (int i = 3; i >= 0; i--) {
-        gc_receiveOrNextCmd(&sector[i]);
-    }
-    for (int i = 1; i >= 0; i--) {
-        gc_receiveOrNextCmd(&count[i]);
-    }
-
-    if (*count_u16 == 0)
-        return;
-
-    gc_mmceman_block_request_read_sector(*sec_u32, *count_u16);
-    log(LOG_TRACE, "Block read start: sector=%u count=%u\n", *sec_u32, *count_u16);
-    while (!gc_mmceman_block_data_ready()) {
-        if (mc_exit_request == MC_EXIT_NOW) return;
-    }
-    gc_mmceman_block_read_data(&block_buffer);
-    notify_mce();
+    uint32_t sector;
+    uint16_t count;
+    if (mc_block_receive_range(&sector, &count)
+        && gc_mmceman_block_request_read_sector(sector, count))
+        mc_block_read_ready();
 }
 
 static void __time_critical_func(mc_block_read)(void) {
@@ -532,68 +543,52 @@ static void __time_critical_func(mc_block_read)(void) {
         return;
 
     block_buffer = NULL;
-    if (!gc_mmceman_block_read_idle()) {
-        gc_mmceman_block_swap_in_next();
-
-        while (!gc_mmceman_block_data_ready()) {
-            if (mc_exit_request == MC_EXIT_NOW) return;
-        }
-        gc_mmceman_block_read_data(&block_buffer);
-        notify_mce();
-    }
+    if (gc_mmceman_block_next_read())
+        mc_block_read_ready();
 }
 
 static void __time_critical_func(mc_block_start_write)(void) {
-    uint8_t sector[4] = {};
-    uint8_t count[4] = {};
-    uint32_t *sec_u32 = (uint32_t *)sector;
-    uint16_t count_u16 = 0;
-    for (int i = 3; i >= 0; i--) {
-        gc_receiveOrNextCmd(&sector[i]);
-    }
-    gc_receiveOrNextCmd(&count[0]);
-    gc_receiveOrNextCmd(&count[1]);
-    count_u16 = (uint16_t)(((uint16_t)count[0] << 8) | count[1]);
-    if (count_u16 == 0)
-        return;
-
-    while (!gc_mmceman_block_write_idle()) {
-        if (mc_exit_request == MC_EXIT_NOW) return;
-    }
-    log(LOG_INFO, "Block write start: sector=%u count=%u\n", *sec_u32, count_u16);
-    gc_mmceman_block_request_write_sector(*sec_u32, count_u16);
-    notify_mce();
+    uint32_t sector;
+    uint16_t count;
+    if (mc_block_receive_range(&sector, &count)
+        && gc_mmceman_block_request_write_sector(sector, count))
+        notify_mce();
 }
 
 static void __time_critical_func(mc_block_write)(void) {
-    if (gc_mmceman_block_write_idle())
+    uint8_t *buffer = gc_mmceman_get_write_block();
+    if (!buffer)
         return;
 
-    uint8_t *buffer = gc_mmceman_get_write_block();
     dma_channel_configure(DMA_WRITE_CHAN, &dma_write_config, buffer, &pio0->rxf[cmd_reader.sm], GC_PAGE_SIZE, false);
     if (!gc_mc_start_dma(DMA_WRITE_CHAN) || !gc_mc_wait_dma(DMA_WRITE_CHAN) || !wait_for_deselect())
         return;
 
-    gc_mmceman_block_write_data();
-    notify_mce();
+    if (gc_mmceman_block_write_data())
+        notify_mce();
 }
 
 static void __time_critical_func(mc_block_set_accessmode)(void) {
-    uint8_t mode = 0x0;
-    gc_receiveOrNextCmd(&mode);
+    uint8_t mode;
+    if (gc_receive(&mode) != RECEIVE_OK || !wait_for_deselect())
+        return;
 
-    /* Publish console SD ownership before Core 0 can start a card switch. */
-    critical_section_enter_blocking(&exit_crit);
-    bool exiting = mc_exit_request == MC_EXIT_NOW;
-    if (!exiting)
-        gc_mmceman_block_set_sd_mode(mode != 0);
-    critical_section_exit(&exit_crit);
-
-    if (!exiting && mode) {
-        while (!gc_cardman_is_sd_mode())
+    /* No further EXI commands are admitted while Core 0 changes SD ownership. */
+    block_buffer = NULL;
+    gc_mmceman_block_cancel();
+    bool exclusive = mode != 0;
+    if (exclusive != gc_cardman_is_sd_mode()) {
+        mmceman_mode = exclusive;
+        __dmb();
+        mmceman_cmd = MMCEMAN_CMDS_SET_ACCESS_MODE;
+        while (mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE) {
+            service_completion();
             tight_loop_contents();
-        notify_mce();
+        }
     }
+
+    if (exclusive == gc_cardman_is_sd_mode())
+        notify_mce();
 }
 
 static void __time_critical_func(mc_mce_cmd)(void) {
@@ -605,7 +600,7 @@ static void __time_critical_func(mc_mce_cmd)(void) {
             mc_get_dev_id();
             break;
         case MCE_GET_ACCESS_MODE:
-            mode = gc_mmceman_block_get_sd_mode() ? 1 : 0;
+            mode = gc_cardman_is_sd_mode() ? 1 : 0;
             gc_receive(&cmd); // buffer byte
             gc_mc_respond(mode);
             break;
@@ -837,7 +832,7 @@ static void __time_critical_func(RAM_gpio_acknowledge_irq)(uint gpio, uint32_t e
 static void __time_critical_func(RAM_gpio_default_irq_handler)(void) {
     uint core = get_core_num();
     gpio_irq_callback_t callback = callbacks[core];
-    io_irq_ctrl_hw_t *irq_ctrl_base = core ? &iobank0_hw->proc1_irq_ctrl : &iobank0_hw->proc0_irq_ctrl;
+    io_bank0_irq_ctrl_hw_t *irq_ctrl_base = core ? &iobank0_hw->proc1_irq_ctrl : &iobank0_hw->proc0_irq_ctrl;
     for (uint gpio = 0; gpio < NUM_BANK0_GPIOS; gpio += 8) {
         uint32_t events8 = irq_ctrl_base->ints[gpio >> 3u];
         // note we assume events8 is 0 for non-existent GPIO
@@ -898,29 +893,16 @@ static void wait_for_exit(void) {
     memcard_running = false;
 }
 
-bool gc_memory_card_exit(void) {
+static bool request_exit(void) {
     if (!memcard_running)
         return true;
-
-    critical_section_enter_blocking(&exit_crit);
-    bool accepted = !mmceman_cmd && !gc_mmceman_block_get_sd_mode() && gc_mmceman_block_idle();
-    if (accepted)
-        mc_exit_request = MC_EXIT_NOW;
-    critical_section_exit(&exit_crit);
-
-    if (accepted)
-        wait_for_exit();
-    return accepted;
-}
-
-#if FLIPPERMCE_USB_MSC
-bool gc_memory_card_try_exit(void) {
-    if (!memcard_running)
-        return true;
+    if (mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
+        return false;
 
     uint64_t deadline = time_us_64() + 250000;
     mc_exit_request = MC_EXIT_IDLE;
-    while (mc_exit_request == MC_EXIT_IDLE && !mmceman_cmd && time_us_64() < deadline)
+    while (mc_exit_request != MC_EXIT_NOW && !mmceman_cmd && gc_mmceman_block_idle()
+           && time_us_64() < deadline)
         tight_loop_contents();
 
     critical_section_enter_blocking(&exit_crit);
@@ -932,6 +914,15 @@ bool gc_memory_card_try_exit(void) {
     if (accepted)
         wait_for_exit();
     return accepted;
+}
+
+bool gc_memory_card_exit(void) {
+    return request_exit();
+}
+
+#if FLIPPERMCE_USB_MSC
+bool gc_memory_card_try_exit(void) {
+    return request_exit();
 }
 #endif
 

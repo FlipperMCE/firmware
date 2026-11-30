@@ -9,10 +9,10 @@ typedef unsigned int uint;
 typedef volatile uint8_t io_rw_8;
 typedef struct { uint32_t rxf[4], txf[4]; } mock_pio_t, *PIO;
 typedef struct { uint32_t transfer_count; } dma_channel_hw_t;
-typedef struct { uint32_t ints[4]; } io_irq_ctrl_hw_t;
+typedef struct { uint32_t ints[4]; } io_bank0_irq_ctrl_hw_t;
 typedef struct {
     uint32_t intr[4];
-    io_irq_ctrl_hw_t proc0_irq_ctrl, proc1_irq_ctrl;
+    io_bank0_irq_ctrl_hw_t proc0_irq_ctrl, proc1_irq_ctrl;
 } iobank0_mock_t;
 typedef void (*gpio_irq_callback_t)(uint, uint32_t);
 typedef int dma_channel_config;
@@ -42,7 +42,9 @@ static mock_pio_t pio_regs[2];
 #define pio1 (&pio_regs[1])
 static iobank0_mock_t *iobank0_hw;
 static uint8_t cache[512 * 3];
-static int gc_dirty_activity;
+bool gc_dirty_empty(void);
+bool sd_read_sector_timeout(uint32_t sector, uint8_t *buf, uint32_t timeout_ms);
+bool sd_write_sector_timeout(uint32_t sector, const uint8_t *buf, uint32_t timeout_ms);
 
 static void tight_loop_contents(void);
 static void gpio_put(uint pin, bool high);

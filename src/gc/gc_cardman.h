@@ -13,8 +13,6 @@ typedef enum  {
     GC_CM_STATE_NORMAL
 } gc_cardman_state_t;
 
-extern int gc_cardman_fd;
-
 void gc_cardman_init(void);
 void gc_cardman_task(void);
 int gc_cardman_read_segment(int segment, void *buf512);
@@ -25,7 +23,7 @@ void gc_cardman_mark_segment_available(uint32_t segment);
 void gc_cardman_set_priority_segment(uint32_t segment);
 void gc_cardman_flush(void);
 void gc_cardman_open(void);
-bool gc_cardman_close(void);
+bool gc_cardman_close(bool unmount);
 int gc_cardman_get_idx(void);
 int gc_cardman_get_channel(void);
 uint32_t gc_cardman_get_card_size(void);
@@ -39,7 +37,7 @@ bool gc_cardman_set_channel(uint16_t num);
 void gc_cardman_next_channel(void);
 void gc_cardman_prev_channel(void);
 
-bool gc_cardman_set_idx(uint16_t num);
+bool gc_cardman_set_idx(uint16_t num, uint16_t channel);
 void gc_cardman_next_idx(void);
 void gc_cardman_prev_idx(void);
 
@@ -48,7 +46,7 @@ typedef void (*cardman_cb_t)(int, bool);
 void gc_cardman_set_progress_cb(cardman_cb_t func);
 char *gc_cardman_get_progress_text(void);
 
-void gc_cardman_set_gameid(const char *const card_game_id, const char *const region);
+bool gc_cardman_set_gameid(const char *card_game_id, const char *region, uint16_t channel);
 const char* gc_cardman_get_folder_name(void);
 gc_cardman_state_t gc_cardman_get_state(void);
 int gc_cardman_get_card_enc(void);
@@ -59,5 +57,5 @@ void gc_cardman_set_variant(int variant);
 bool gc_cardman_needs_update(void);
 bool gc_cardman_is_accessible(void);
 bool gc_cardman_is_idle(void);
-void gc_cardman_set_sd_mode(bool sd_mode);
+bool gc_cardman_set_sd_mode(bool sd_mode);
 bool gc_cardman_is_sd_mode(void);

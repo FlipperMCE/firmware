@@ -2,17 +2,15 @@
 
 #include <stdio.h>
 
-#include "card_emu/gc_mc_data_interface.h"
 #include "card_emu/gc_memory_card.h"
 #include "gc.h"
 #include "gc_cardman.h"
-#include "gc_dirty.h"
 #include "gui.h"
 #include "mmceman/gc_mmceman.h"
 #include "oled.h"
-#include "pico/time.h"
 #include "sd.h"
 #include "serial_input.h"
+#include "settings.h"
 #include "usb_session.h"
 #include "usb_storage.h"
 
@@ -24,7 +22,6 @@ static enum {
     MOUNT_FAILED,
     REMOUNT_REQUESTED,
 } state;
-static uint64_t flush_deadline;
 
 bool usb_mass_busy(void) {
     return state != GC_RUNNING;
@@ -63,6 +60,8 @@ static void remount_card(void) {
     usb_session_disconnect();
     serial_input_reset();
     bool mounted = sd_sync_device() && sd_remount();
+    if (mounted)
+        settings_load_sd();
     usb_session_set_mass(false);
     if (mounted) {
         reopen_card();
@@ -74,14 +73,9 @@ static void remount_card(void) {
 
 static void start_export(void) {
     uint32_t sectors = sd_sector_count();
-    if (sectors == 0 || !sd_sync_cache()) {
+    if (sectors == 0 || !gc_cardman_close(true)) {
         gc_memory_card_enter();
-        deny_handoff("ERR could not sync the card for USB storage");
-        return;
-    }
-    if (!gc_cardman_close() || !sd_unmount_checked()) {
-        puts("ERR SD handoff failed; reloading the card");
-        reopen_card();
+        deny_handoff("ERR could not persist the card and hand off the SD");
         return;
     }
     if (!usb_storage_begin(sectors)) {
@@ -100,21 +94,13 @@ void usb_mass_task(void) {
             return;
         case STORAGE_REQUESTED:
             if (gc_memory_card_try_exit()) {
-                flush_deadline = time_us_64() + 1000000;
                 state = FLUSHING_CARD;
             } else {
                 deny_handoff("ERR EXI did not become idle");
             }
             break;
         case FLUSHING_CARD:
-            if (gc_dirty_empty()) {
-                start_export();
-            } else if (time_us_64() >= flush_deadline) {
-                gc_memory_card_enter();
-                deny_handoff("ERR pending card writes could not be flushed");
-            } else {
-                gc_mc_data_interface_task();
-            }
+            start_export();
             break;
         case USB_STORAGE:
             if (usb_storage_ejected()) {

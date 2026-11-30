@@ -36,4 +36,4 @@ void gc_mc_data_interface_card_changed(void);
 bool gc_mc_data_interface_write_occured(void);
 void gc_mc_data_interface_task(void);
 void gc_mc_data_interface_init(void);
-void gc_mc_data_interface_flush(void);
+bool gc_mc_data_interface_flush(void);

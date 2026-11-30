@@ -8,7 +8,7 @@
 #define dirty_map bigmem.gc.dirty_map
 
 #include <hardware/sync.h>
-#include <pico/platform.h>
+#include <pico.h>
 #include <stdio.h>
 
 spin_lock_t *gc_dirty_spin_lock;
@@ -17,14 +17,12 @@ int gc_dirty_activity = 0;
 
 static int num_dirty;
 
-#if FLIPPERMCE_USB_MSC
 bool gc_dirty_empty(void) {
     gc_dirty_lock();
     bool empty = num_dirty == 0;
     gc_dirty_unlock();
     return empty;
 }
-#endif
 
 #define SWAP(a, b) do { \
     uint16_t tmp = a; \

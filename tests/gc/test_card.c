@@ -4,6 +4,7 @@
 #include "rp2040_mock.h"
 #include "../../src/gc/card_emu/gc_memory_card.c"
 #include "../../src/gc/card_emu/gc_mc_data_interface.c"
+#include "../../src/gc/mmceman/gc_mmceman_block_commands.c"
 #include "../../src/psram/pio_qspi.c"
 #include "../../src/psram/psram.c"
 
@@ -17,8 +18,11 @@ static struct {
 } channels[7];
 static uint32_t now, sel_irq;
 static bool irq_masked, pio_enabled, select_irq_enabled, pins[32], dirty_locked;
-static bool console_raw, block_busy;
-volatile uint8_t mmceman_cmd;
+static bool console_raw;
+static unsigned sector_reads, sector_writes;
+static uint32_t fail_read_sector, fail_write_sector;
+static bool cancel_read_in_flight;
+volatile uint8_t mmceman_cmd, mmceman_mode;
 static const uint32_t card_size = 8u * 1024 * 1024;
 static uint initial_rx_level, rx_level, aborts, clear_count, psram_callbacks;
 static uint dirty_count, available_count, psram_writes;
@@ -50,8 +54,23 @@ static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled) {
     select_irq_enabled = enabled;
 }
 
-bool gc_mmceman_block_get_sd_mode(void) { return console_raw; }
-bool gc_mmceman_block_idle(void) { return !block_busy; }
+bool gc_cardman_is_sd_mode(void) { return console_raw; }
+bool gc_cardman_is_accessible(void) { return !console_raw; }
+
+bool sd_read_sector_timeout(uint32_t sector, uint8_t *buf, uint32_t timeout_ms) {
+    assert(timeout_ms > 0 && !irq_masked);
+    sector_reads++;
+    if (cancel_read_in_flight)
+        gc_mmceman_block_cancel();
+    memset(buf, (uint8_t)sector, 512);
+    return sector != fail_read_sector;
+}
+
+bool sd_write_sector_timeout(uint32_t sector, const uint8_t *buf, uint32_t timeout_ms) {
+    assert(console_raw && timeout_ms > 0 && !irq_masked && buf[0] == (uint8_t)sector);
+    sector_writes++;
+    return sector != fail_write_sector;
+}
 
 static bool gpio_get(uint pin) { return pins[pin]; }
 static uint32_t gpio_get_irq_event_mask(uint pin) { assert(pin == PIN_GC_SEL); return sel_irq; }
@@ -377,9 +396,9 @@ static void test_idle_exit(void) {
     console_raw = true;
     assert(!exit_at_idle());
     console_raw = false;
-    block_busy = true;
+    assert(gc_mmceman_block_request_read_sector(8, 1));
     assert(!exit_at_idle());
-    block_busy = false;
+    gc_mmceman_block_cancel();
 
     mc_exit_request = MC_EXIT_NONE;
     assert(!exit_at_idle() && pio_enabled && select_irq_enabled);
@@ -421,9 +440,9 @@ static void test_exit_handshake(void) {
     console_raw = true;
     assert(!gc_memory_card_exit() && memcard_running);
     console_raw = false;
-    block_busy = true;
+    assert(gc_mmceman_block_request_read_sector(8, 1));
     assert(!gc_memory_card_exit() && memcard_running);
-    block_busy = false;
+    gc_mmceman_block_cancel();
     mmceman_cmd = 1;
     assert(!gc_memory_card_exit() && memcard_running);
     mmceman_cmd = 0;
@@ -436,9 +455,113 @@ static void test_exit_handshake(void) {
     assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
 
     memcard_running = true;
-    on_spin = finish_exit;
+    on_spin = accept_idle_exit;
+    pio_enabled = select_irq_enabled = true;
     assert(gc_memory_card_exit() && !memcard_running);
     assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
+}
+
+static void admit_read_during_switch(void) {
+    assert(mc_exit_request == MC_EXIT_IDLE);
+    assert(gc_mmceman_block_request_read_sector(8, 1));
+    assert(!exit_at_idle() && pio_enabled);
+}
+
+static void test_switch_admission(void) {
+    memcard_running = true;
+    pins[PIN_GC_SEL] = pio_enabled = true;
+    on_spin = admit_read_during_switch;
+    assert(!gc_memory_card_exit() && memcard_running);
+    assert(mc_exit_request == MC_EXIT_NONE && !gc_mmceman_block_idle());
+    gc_mmceman_block_cancel();
+}
+
+static void test_block_reads(void) {
+    fail_read_sector = 8;
+    mce_interrupt_pending = false;
+    on_spin = gc_mmceman_block_task;
+    assert(gc_mmceman_block_request_read_sector(8, 1));
+    mc_block_read_ready();
+    assert(!block_buffer && !mce_interrupt_pending && gc_mmceman_block_idle());
+    gc_mmceman_block_task();
+    assert(sector_reads == 1);
+
+    fail_read_sector = 10;
+    assert(gc_mmceman_block_request_read_sector(9, 3));
+    gc_mmceman_block_task();
+    assert(gc_mmceman_block_read_result(&block_buffer) && block_buffer[0] == 9);
+    assert(!gc_mmceman_block_idle());
+    assert(gc_mmceman_block_next_read());
+    mc_block_read_ready();
+    assert(!block_buffer && !mce_interrupt_pending && gc_mmceman_block_idle());
+    gc_mmceman_block_task();
+    assert(sector_reads == 3);
+
+    cancel_read_in_flight = true;
+    assert(gc_mmceman_block_request_read_sector(9, 2));
+    gc_mmceman_block_task();
+    assert(gc_mmceman_block_read_result(&block_buffer) && !block_buffer);
+    assert(gc_mmceman_block_idle() && sector_reads == 4);
+    cancel_read_in_flight = false;
+
+    assert(gc_mmceman_block_request_read_sector(9, 1));
+    gc_mmceman_block_task();
+    assert(gc_mmceman_block_read_result(&block_buffer) && block_buffer[0] == 9);
+    assert(!gc_mmceman_block_idle());
+    assert(!gc_mmceman_block_next_read() && gc_mmceman_block_idle());
+    block_buffer = NULL;
+}
+
+static void test_block_writes(void) {
+    assert(!gc_mmceman_block_request_write_sector(70, 2));
+    assert(!gc_mmceman_get_write_block() && !gc_mmceman_block_write_data());
+    assert(sector_writes == 0);
+
+    console_raw = true;
+    fail_write_sector = 71;
+    on_spin = gc_mmceman_block_task;
+    assert(gc_mmceman_block_request_write_sector(70, 3));
+    assert(!gc_mmceman_block_request_read_sector(8, 1));
+    gc_mmceman_get_write_block()[0] = 70;
+    assert(gc_mmceman_block_write_data() && !gc_mmceman_block_idle());
+    gc_mmceman_get_write_block()[0] = 71;
+    assert(!gc_mmceman_block_write_data() && gc_mmceman_block_idle());
+    assert(!gc_mmceman_get_write_block() && sector_writes == 2);
+    gc_mmceman_block_task();
+    assert(sector_writes == 2);
+
+    /* A mode change cancels the unwritten tail before Core 0 remounts. */
+    assert(gc_mmceman_block_request_write_sector(70, 2));
+    unsigned writes_before = psram_writes;
+    gc_mc_write();
+    mc_erase_sector();
+    assert(psram_writes == writes_before);
+}
+
+static void finish_readonly_transition(void) {
+    assert(mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE && mmceman_mode == 0);
+    assert(gc_mmceman_block_idle() && !gc_mmceman_get_write_block() && !block_buffer);
+    console_raw = false;
+    mmceman_cmd = 0;
+}
+
+static void deselect_readonly(void) {
+    deselect();
+    on_spin = finish_readonly_transition;
+}
+
+static void test_readonly_cancels_blocks(void) {
+    assert(console_raw && !gc_mmceman_block_idle());
+    pio_enabled = true;
+    reset = 0;
+    pins[PIN_GC_SEL] = false;
+    initial_rx_level = 0;
+    rx_level = 1;
+    pio0->rxf[cmd_reader.sm] = 0;
+    on_spin = deselect_readonly;
+    mc_block_set_accessmode();
+    assert(!console_raw && mce_interrupt_pending && gc_mmceman_block_idle());
+    assert(!gc_mmceman_get_write_block() && sector_writes == 2);
 }
 
 int main(void) {
@@ -461,6 +584,10 @@ int main(void) {
     test_idle_exit();
     test_exit_aborts_dma();
     test_exit_handshake();
+    test_switch_admission();
+    test_block_reads();
+    test_block_writes();
+    test_readonly_cancels_blocks();
     puts("GameCube card, EXI DMA, and PSRAM regression tests passed");
     return 0;
 }

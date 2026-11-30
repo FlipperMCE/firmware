@@ -73,6 +73,7 @@ static enum {
 static int current_progress;
 static int displayed_progress = -1;
 static bool refresh_gui;
+static bool card_loading;
 
 #define COLOR_FG lv_color_white()
 #define COLOR_BG lv_color_black()
@@ -223,7 +224,7 @@ static void keypad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     if (usb_mass_busy())
         return;
 #endif
-    if (!oled_is_powered_on())
+    if (ui_state == UI_STATE_SPLASH || !oled_is_powered_on())
         return;
 
     pressed = input_get_pressed();
@@ -256,6 +257,7 @@ static void gui_tick(void) {
         prev_time = now_time;
         lv_tick_inc(diff_ms);
         delay = lv_timer_handler();
+        gui_menu_collect();
     } else {
         // log(LOG_TRACE, "%s delay %u not reached\n", __func__, delay);
     }
@@ -265,12 +267,15 @@ static void reload_card_cb(int progress, bool done) {
     current_progress = progress;
 
     if (done) {
+        card_loading = false;
         gc_cardman_set_progress_cb(NULL);
 
-        ui_state = UI_STATE_MAIN;
-        input_flush();
-    } else if (time_us_64() > GUI_SCREEN_IMAGE_TIMEOUT_US) {
-
+        refresh_gui = true;
+        if (ui_state != UI_STATE_SPLASH) {
+            ui_state = UI_STATE_MAIN;
+            input_flush();
+        }
+    } else if (ui_state != UI_STATE_SPLASH || time_us_64() - time_screen >= GUI_SCREEN_IMAGE_TIMEOUT_US) {
         ui_state = UI_STATE_SWITCHING;
     }
 }
@@ -519,9 +524,7 @@ static void update_activity(void) {
     write_occured |= (gc_mc_data_interface_write_occured());
 
     if ((time - last_update) > 200 * 1000) {
-        // TODO: Causes a 31ms delay that causes issues with mmce fs
         if (write_occured) {
-            input_flush();
             if (!visible) {
                 lv_obj_clear_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
                 visible = true;
@@ -592,6 +595,7 @@ void gui_request_refresh(void) {
 
 
 void gui_do_gc_card_switch(void) {
+    card_loading = true;
     current_progress = 0;
     displayed_progress = -1;
 
@@ -601,7 +605,7 @@ void gui_do_gc_card_switch(void) {
 
     gc_cardman_set_progress_cb(reload_card_cb);
 
-    if (time_us_64() > GUI_SCREEN_IMAGE_TIMEOUT_US) {
+    if (ui_state != UI_STATE_SPLASH) {
         ui_state = UI_STATE_SWITCHING;
     }
 }
@@ -636,6 +640,7 @@ void gui_usb_storage_error(void) {
 }
 
 void gui_leave_usb_storage(void) {
+    input_wait_button_release();
     gui_menu_set_usb_status("");
     lv_label_set_text_static(g_progress_heading, "Loading card");
     lv_obj_clear_flag(g_progress_pct, LV_OBJ_FLAG_HIDDEN);
@@ -696,6 +701,10 @@ void gui_task(void) {
     char card_name[127];
     const char *folder_name = NULL;
 
+    if (ui_state == UI_STATE_SPLASH && time_us_64() - time_screen >= GUI_SCREEN_IMAGE_TIMEOUT_US) {
+        ui_state = card_loading ? UI_STATE_SWITCHING : UI_STATE_MAIN;
+        input_flush();
+    }
     gui_update_state();
 
     if (gc_mc_data_interface_write_occured())
@@ -739,7 +748,7 @@ void gui_task(void) {
             if (!card_name[0] && cardman_state == GC_CM_STATE_GAMEID) {
                 game_db_get_current_name(card_name, sizeof(card_name));
             }
-            if (!card_name[0] || cardman_state == GC_CM_STATE_NAMED) {
+            if (!card_name[0] && cardman_state == GC_CM_STATE_NAMED) {
                 game_db_get_game_name(folder_name, card_name);
             }
 

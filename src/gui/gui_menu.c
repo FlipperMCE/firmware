@@ -1,7 +1,6 @@
 #include "gui_menu.h"
 
 #include <stdio.h>
-#include <string.h>
 
 #include "gc/gc_cardman.h"
 #include "gc/mmceman/gc_mmceman.h"
@@ -19,9 +18,9 @@
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 
-static lv_obj_t *menu, *main_page;
+static lv_obj_t *menu, *main_page, *menu_screen, *option_page;
 static lv_obj_t *lbl_gc_card_restore, *lbl_gc_encoding, *lbl_gc_cardsize, *lbl_gc_game_id;
-static lv_obj_t *auto_off_lbl, *dim_lbl, *contrast_lbl, *vcomh_lbl, *lbl_scrn_flip, *tap_lbl;
+static lv_obj_t *auto_off_lbl, *dim_lbl, *contrast_lbl, *lbl_scrn_flip, *tap_lbl;
 static lv_obj_t *reset_splash_lbl;
 #if FLIPPERMCE_USB_MSC
 static lv_obj_t *usb_storage_lbl;
@@ -30,17 +29,21 @@ static lv_obj_t *usb_storage_lbl;
 static struct {
     uint8_t value;
     lv_obj_t *selection_lbl;
-} dim_options[4];
+} dim_options[] = {{.value = 0}, {.value = 10}, {.value = 20}, {.value = 60}};
 
 static struct {
     uint8_t value;
     lv_obj_t *selection_lbl;
-} auto_off_options[6];
+} auto_off_options[] = {
+    {.value = 0}, {.value = 5}, {.value = 15}, {.value = 30}, {.value = 60}, {.value = 120},
+};
 
 static struct {
     uint8_t value;
     lv_obj_t *selection_lbl;
-} cardsize_options[5];
+} cardsize_options[] = {
+    {.value = 4}, {.value = 8}, {.value = 16}, {.value = 32}, {.value = 64},
+};
 
 static struct {
     uint8_t value;
@@ -48,12 +51,19 @@ static struct {
     lv_obj_t *selection_lbl;
 } contrast_options[10];
 
+#ifdef DEBUG_USB_UART
+static lv_obj_t *vcomh_lbl;
 static struct {
     uint8_t value;
-    char label_text[4];
-    char selection_text[16];
+    const char *label_text;
+    const char *selection_text;
     lv_obj_t *selection_lbl;
-} vcomh_options[3];
+} vcomh_options[] = {
+    {.value = 0x00, .label_text = "00h", .selection_text = "0.65 x VCC"},
+    {.value = 0x20, .label_text = "20h", .selection_text = "0.77 x VCC"},
+    {.value = 0x30, .label_text = "30h", .selection_text = "0.83 x VCC"},
+};
+#endif
 
 static void evt_menu_page(lv_event_t *event);
 
@@ -109,6 +119,15 @@ static lv_obj_t *ui_label_create_grow_scroll(lv_obj_t *parent, const char *text)
     return label;
 }
 
+/* Keep the caption fixed and scroll the value while its row has focus. */
+static void create_info_row(lv_obj_t *page, const char *title, const char *value) {
+    lv_obj_t *row = ui_menu_cont_create_nav(page);
+    ui_label_create(row, title);
+    lv_obj_t *label = ui_label_create_grow(row, value);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_RIGHT, 0);
+    ui_make_scrollable(row, label);
+}
+
 static unsigned default_card_blocks(uint8_t size_mbit) {
     return gc_cardman_size_to_blocks((uint32_t)size_mbit * 128u * 1024u);
 }
@@ -153,12 +172,25 @@ static void ui_set_display_dim(uint8_t timeout) {
     }
 }
 
+static uint8_t contrast_value(size_t index) {
+    return (uint8_t)(255 * (index + 1) / ARRAY_SIZE(contrast_options));
+}
+
+static void update_contrast_summary(uint8_t value) {
+    for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
+        if (contrast_value(i) == value) {
+            lv_label_set_text_fmt(contrast_lbl, "%u%%", (unsigned)(i + 1) * 10);
+            break;
+        }
+    }
+}
+
 static void ui_set_display_contrast(uint8_t display_contrast) {
     char text[8];
+    update_contrast_summary(display_contrast);
 
     for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
         if (contrast_options[i].value == display_contrast) {
-            lv_label_set_text_fmt(contrast_lbl, "%u%%", (unsigned)contrast_options[i].label_value);
             ui_menu_focus_on_open(lv_obj_get_parent(contrast_options[i].selection_lbl));
 
             sprintf(text, "> %hhu%%", contrast_options[i].label_value), lv_label_set_text(contrast_options[i].selection_lbl, text);
@@ -182,6 +214,7 @@ static void ui_set_cardsize(void) {
     }
 }
 
+#ifdef DEBUG_USB_UART
 static void ui_set_display_vcomh(uint8_t display_vcomh) {
     char text[16];
 
@@ -196,6 +229,7 @@ static void ui_set_display_vcomh(uint8_t display_vcomh) {
         }
     }
 }
+#endif
 
 static void evt_menu_page(lv_event_t *event) {
     if (event->code == LV_EVENT_KEY) {
@@ -304,12 +338,14 @@ static void evt_set_display_dim(lv_event_t *event) {
     uint8_t timeout = (uint8_t)(intptr_t)event->user_data;
     settings_set_display_dim_timeout(timeout);
     ui_set_display_dim(timeout);
+    ui_menu_go_back(menu);
 }
 
 static void evt_set_display_timeout(lv_event_t *event) {
     uint8_t display_timeout = (uint8_t)(intptr_t)event->user_data;
     settings_set_display_timeout(display_timeout);
     ui_set_display_timeout(display_timeout);
+    ui_menu_go_back(menu);
 }
 
 static void evt_set_display_contrast(lv_event_t *event) {
@@ -319,14 +355,112 @@ static void evt_set_display_contrast(lv_event_t *event) {
     ui_set_display_contrast(display_contrast);
 }
 
+#ifdef DEBUG_USB_UART
 static void evt_set_display_vcomh(lv_event_t *event) {
     uint8_t display_vcomh = (uint8_t)(intptr_t)event->user_data;
     settings_set_display_vcomh(display_vcomh);
     oled_set_vcomh(display_vcomh);
     ui_set_display_vcomh(display_vcomh);
 }
+#endif
+
+typedef struct {
+    lv_obj_t *page;
+    void (*build)(lv_obj_t *page);
+} option_menu_t;
+
+static void build_auto_off(lv_obj_t *page) {
+    for (size_t i = 0; i < ARRAY_SIZE(auto_off_options); i++) {
+        uint8_t value = auto_off_options[i].value;
+
+        lv_obj_t *cont = ui_menu_cont_create_nav(page);
+        auto_off_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
+        lv_obj_add_event_cb(cont, evt_set_display_timeout, LV_EVENT_CLICKED, (void *)(intptr_t)value);
+    }
+    ui_set_display_timeout(settings_get_display_timeout());
+}
+
+static option_menu_t auto_off_menu = {.build = build_auto_off};
+
+static void build_contrast(lv_obj_t *page) {
+    for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
+        uint8_t percentage = (i + 1) * 10;
+        uint8_t value = contrast_value(i);
+        contrast_options[i].value = value;
+        contrast_options[i].label_value = percentage;
+
+        lv_obj_t *cont = ui_menu_cont_create_nav(page);
+        contrast_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
+        lv_obj_add_event_cb(cont, evt_set_display_contrast, LV_EVENT_CLICKED, (void *)(intptr_t)value);
+    }
+    ui_set_display_contrast(settings_get_display_contrast());
+}
+
+static option_menu_t contrast_menu = {.build = build_contrast};
+
+#ifdef DEBUG_USB_UART
+static void build_vcomh(lv_obj_t *page) {
+    for (size_t i = 0; i < ARRAY_SIZE(vcomh_options); i++) {
+        lv_obj_t *cont = ui_menu_cont_create_nav(page);
+        vcomh_options[i].selection_lbl = ui_label_create_grow(cont, vcomh_options[i].label_text);
+        lv_obj_add_event_cb(cont, evt_set_display_vcomh, LV_EVENT_CLICKED, (void *)(intptr_t)vcomh_options[i].value);
+    }
+    ui_set_display_vcomh(settings_get_display_vcomh());
+}
+
+static option_menu_t vcomh_menu = {.build = build_vcomh};
+#endif
+
+static void build_dim(lv_obj_t *page) {
+    for (size_t i = 0; i < ARRAY_SIZE(dim_options); i++) {
+        lv_obj_t *cont = ui_menu_cont_create_nav(page);
+        dim_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
+        lv_obj_add_event_cb(cont, evt_set_display_dim, LV_EVENT_CLICKED, (void *)(intptr_t)dim_options[i].value);
+    }
+    ui_set_display_dim(settings_get_display_dim_timeout());
+}
+
+static option_menu_t dim_menu = {.build = build_dim};
+
+static void build_cardsize(lv_obj_t *page) {
+    for (size_t i = 0; i < ARRAY_SIZE(cardsize_options); i++) {
+        uint8_t value = cardsize_options[i].value;
+        lv_obj_t *cont = ui_menu_cont_create_nav(page);
+        cardsize_options[i].selection_lbl = ui_label_create_grow(cont, "");
+        lv_obj_add_event_cb(cont, evt_set_gc_cardsize, LV_EVENT_CLICKED, (void *)(intptr_t)value);
+    }
+    ui_set_cardsize();
+}
+
+static option_menu_t cardsize_menu = {.build = build_cardsize};
+
+void gui_menu_collect(void) {
+    /* The current LVGL event can still refer to an outgoing row. */
+    if (option_page && (lv_scr_act() != menu_screen || ui_menu_get_cur_main_page(menu) != option_page)) {
+        lv_obj_clean(option_page);
+        ((ui_menu_page_t *)option_page)->selected_item = 0;
+        option_page = NULL;
+    }
+}
+
+static void prepare_option_page(lv_event_t *event) {
+    const option_menu_t *option = lv_event_get_user_data(event);
+    if (option_page == option->page)
+        return;
+
+    gui_menu_collect();
+    option_page = option->page;
+    option->build(option_page);
+}
+
+static void link_option_page(lv_obj_t *row, option_menu_t *option, const char *title) {
+    option->page = ui_menu_subpage_create(menu, title);
+    lv_obj_add_event_cb(row, prepare_option_page, LV_EVENT_CLICKED, option);
+    ui_menu_set_load_page_event(menu, row, option->page);
+}
 
 void gui_menu_create(lv_obj_t *screen) {
+    menu_screen = screen;
     menu = ui_menu_create(screen);
     lv_obj_add_flag(menu, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_size(menu, lv_disp_get_hor_res(NULL), lv_disp_get_ver_res(NULL) - 2);
@@ -334,74 +468,6 @@ void gui_menu_create(lv_obj_t *screen) {
 
     lv_obj_t *cont;
 
-    /* display / auto off submenu */
-    lv_obj_t *auto_off_page = ui_menu_subpage_create(menu, "Auto off");
-    {
-        auto_off_options[0].value = 0;
-        auto_off_options[1].value = 5;
-        auto_off_options[2].value = 15;
-        auto_off_options[3].value = 30;
-        auto_off_options[4].value = 60;
-        auto_off_options[5].value = 120;
-
-        for (size_t i = 0; i < ARRAY_SIZE(auto_off_options); i++) {
-            uint8_t value = auto_off_options[i].value;
-
-            cont = ui_menu_cont_create_nav(auto_off_page);
-            auto_off_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
-            lv_obj_add_event_cb(cont, evt_set_display_timeout, LV_EVENT_CLICKED, (void *)(intptr_t)value);
-        }
-    }
-
-    /* display / contrast submenu */
-    lv_obj_t *contrast_page = ui_menu_subpage_create(menu, "Contrast");
-    {
-        char text[8];
-
-        for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
-            uint8_t percentage = (i + 1) * 10;
-            uint8_t value = (uint16_t)(255 * percentage) / 100;
-            contrast_options[i].value = value;
-            contrast_options[i].label_value = percentage;
-            sprintf(text, " %hhu%%", percentage);
-
-            cont = ui_menu_cont_create_nav(contrast_page);
-            contrast_options[i].selection_lbl = ui_label_create_grow(cont, text);
-            lv_obj_add_event_cb(cont, evt_set_display_contrast, LV_EVENT_CLICKED, (void *)(intptr_t)value);
-        }
-    }
-    /* display / vcomh submenu */
-    lv_obj_t *vcomh_page = ui_menu_subpage_create(menu, "VCOMH");
-    {
-        vcomh_options[0].value = 0x00;
-        vcomh_options[1].value = 0x20;
-        vcomh_options[2].value = 0x30;
-
-        strcpy(vcomh_options[0].label_text, "00h");
-        strcpy(vcomh_options[1].label_text, "20h");
-        strcpy(vcomh_options[2].label_text, "30h");
-
-        strcpy(vcomh_options[0].selection_text, "0.65 x VCC");
-        strcpy(vcomh_options[1].selection_text, "0.77 x VCC");
-        strcpy(vcomh_options[2].selection_text, "0.83 x VCC");
-
-        for (size_t i = 0; i < ARRAY_SIZE(vcomh_options); i++) {
-            cont = ui_menu_cont_create_nav(vcomh_page);
-            vcomh_options[i].selection_lbl = ui_label_create_grow(cont, vcomh_options[i].label_text);
-            lv_obj_add_event_cb(cont, evt_set_display_vcomh, LV_EVENT_CLICKED, (void *)(intptr_t)vcomh_options[i].value);
-        }
-    }
-
-    lv_obj_t *dim_page = ui_menu_subpage_create(menu, "Dim after");
-    {
-        const uint8_t values[] = {0, 10, 20, 60};
-        for (size_t i = 0; i < ARRAY_SIZE(dim_options); i++) {
-            dim_options[i].value = values[i];
-            cont = ui_menu_cont_create_nav(dim_page);
-            dim_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
-            lv_obj_add_event_cb(cont, evt_set_display_dim, LV_EVENT_CLICKED, (void *)(intptr_t)values[i]);
-        }
-    }
 
     lv_obj_t *reset_splash_page = ui_menu_subpage_create(menu, "Reset Splash?");
     {
@@ -419,26 +485,36 @@ void gui_menu_create(lv_obj_t *screen) {
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Auto off");
         auto_off_lbl = ui_label_create(cont, NULL);
-        ui_menu_set_load_page_event(menu, cont, auto_off_page);
-        ui_set_display_timeout(settings_get_display_timeout());
+        link_option_page(cont, &auto_off_menu, "Auto off");
+        uint8_t timeout = settings_get_display_timeout();
+        if (timeout)
+            lv_label_set_text_fmt(auto_off_lbl, "%us", timeout);
+        else
+            lv_label_set_text_static(auto_off_lbl, "Off");
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Dim after");
         dim_lbl = ui_label_create(cont, NULL);
-        ui_menu_set_load_page_event(menu, cont, dim_page);
-        ui_set_display_dim(settings_get_display_dim_timeout());
+        link_option_page(cont, &dim_menu, "Dim after");
+        uint8_t dim = settings_get_display_dim_timeout();
+        if (dim)
+            lv_label_set_text_fmt(dim_lbl, "%us", dim);
+        else
+            lv_label_set_text_static(dim_lbl, "Off");
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Contrast");
         contrast_lbl = ui_label_create(cont, NULL);
-        ui_menu_set_load_page_event(menu, cont, contrast_page);
-        ui_set_display_contrast(settings_get_display_contrast());
+        link_option_page(cont, &contrast_menu, "Contrast");
+        update_contrast_summary(settings_get_display_contrast());
 
+#ifdef DEBUG_USB_UART
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "VCOMH");
         vcomh_lbl = ui_label_create(cont, NULL);
-        ui_menu_set_load_page_event(menu, cont, vcomh_page);
-        ui_set_display_vcomh(settings_get_display_vcomh());
+        link_option_page(cont, &vcomh_menu, "VCOMH");
+        lv_label_set_text_fmt(vcomh_lbl, "%02Xh", settings_get_display_vcomh());
+#endif
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Flip");
@@ -454,24 +530,6 @@ void gui_menu_create(lv_obj_t *screen) {
     /* gc */
     lv_obj_t *gc_page = ui_menu_subpage_create(menu, "Card Settings");
     {
-        /* cardsize submenu */
-        lv_obj_t *cardsize_page = ui_menu_subpage_create(menu, "Default Size");
-        {
-            cardsize_options[0].value = 4;
-            cardsize_options[1].value = 8;
-            cardsize_options[2].value = 16;
-            cardsize_options[3].value = 32;
-            cardsize_options[4].value = 64;
-
-            for (size_t i = 0; i < ARRAY_SIZE(cardsize_options); i++) {
-                uint8_t value = cardsize_options[i].value;
-                cont = ui_menu_cont_create_nav(cardsize_page);
-                cardsize_options[i].selection_lbl = ui_label_create_grow(cont, "");
-                lv_obj_add_event_cb(cont, evt_set_gc_cardsize, LV_EVENT_CLICKED, (void *)(intptr_t)value);
-            }
-            ui_set_cardsize();
-        }
-
         cont = ui_menu_cont_create_nav(gc_page);
         lv_obj_set_style_pad_column(cont, 2, 0);
         ui_label_create_grow_scroll(cont, "Card Restore");
@@ -491,7 +549,7 @@ void gui_menu_create(lv_obj_t *screen) {
             lv_obj_set_style_pad_column(cont, 2, 0);
             ui_label_create_grow(cont, "Size");
             lbl_gc_cardsize = ui_label_create(cont, text);
-            ui_menu_set_load_page_event(menu, cont, cardsize_page);
+            link_option_page(cont, &cardsize_menu, "Default Size");
         }
 
         cont = ui_menu_cont_create_nav(gc_page);
@@ -506,39 +564,22 @@ void gui_menu_create(lv_obj_t *screen) {
         sd_cid_t cid = sd_get_CID();
         char text[32];
 
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "Version");
-        ui_label_create(cont, flippermce_version);
-
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "Commit");
-        ui_label_create(cont, flippermce_commit);
-
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "Debug");
+        create_info_row(info_page, "Version", flippermce_version);
+        create_info_row(info_page, "Commit", flippermce_commit);
 #ifdef DEBUG_USB_UART
-        ui_label_create(cont, "Yes");
+        create_info_row(info_page, "Debug", "Yes");
 #else
-        ui_label_create(cont, "No");
+        create_info_row(info_page, "Debug", "No");
 #endif
-
         snprintf(text, sizeof(text), "%04X", cid.mid);
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "SD MID");
-        ui_label_create(cont, text);
-        memset(text, 0, sizeof(text));
+        create_info_row(info_page, "SD MID", text);
 
         snprintf(text, sizeof(text), "%02X%02X", cid.oid[0], cid.oid[1]);
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "SD OID");
-        ui_label_create(cont, text);
-        memset(text, 0, sizeof(text));
+        create_info_row(info_page, "SD OID", text);
 
         snprintf(text, sizeof(text), "%02d/%04d",
             cid.mdt_month, 2000 + ((cid.mdt_year_high << 4) | cid.mdt_year_low));
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "SD Date");
-        ui_label_create(cont, text);
+        create_info_row(info_page, "SD Date", text);
     }
 
     /* Main menu */

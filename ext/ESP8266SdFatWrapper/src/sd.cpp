@@ -5,7 +5,7 @@
 
 #include "hardware/gpio.h"
 #include "hardware/timer.h"
-#include "pico/platform.h"
+#include "pico.h"
 
 extern "C" {
 #include "debug.h"
