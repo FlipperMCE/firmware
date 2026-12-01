@@ -28,6 +28,7 @@
 //#include "mmceman/gc_mmceman_commands.h"
 #include "gc_cardman.h"
 #include "gc.h"
+#include "sdgecko/sdgecko.h"
 
 #include "game_db/game_db.h"
 
@@ -77,7 +78,17 @@ static void debug_task(void) {
         } else if (in[0] == 'r') {
             if ((in[1] == 'r') && (in[2] == 'r')) {
                 QPRINTF("Resetting");
+                if (sdgecko_active())
+                    sdgecko_reboot_into_mode(SDGECKO_MODE_OFF); /* re-insert as memory card */
                 watchdog_reboot(0, 0, 0);
+            }
+        } else if (in[0] == 's') {
+            if ((in[1] == 'd') && (in[2] == 'g')) {
+                QPRINTF("Rebooting into SDGecko Mode (read/write)");
+                sdgecko_reboot_into_mode(SDGECKO_MODE_READ_WRITE);
+            } else if ((in[1] == 'd') && (in[2] == 'r')) {
+                QPRINTF("Rebooting into SDGecko Mode (read-only)");
+                sdgecko_reboot_into_mode(SDGECKO_MODE_READ_ONLY);
             }
         }
         else if (in[0] == 'c') {
@@ -125,6 +136,19 @@ int main() {
     printf("FlipperMCE HW Variant: %s\n", flippermce_variant);
 
     settings_init();
+
+    const sdgecko_mode_t sdgecko_mode = sdgecko_mode_requested();
+    if (sdgecko_mode != SDGECKO_MODE_OFF) {
+        sdgecko_init(sdgecko_mode == SDGECKO_MODE_READ_WRITE);
+        while (1) {
+            debug_task();
+            sdgecko_task();
+            if (sdgecko_exit_requested()) {
+                DPRINTF("SDGecko Mode: exit command, back to memory card mode\n");
+                sdgecko_reboot_into_mode(SDGECKO_MODE_OFF);
+            }
+        }
+    }
 
     psram_init();
 #if !FLIPPER

@@ -65,3 +65,9 @@ bool sd_write_sector(uint32_t sector, const uint8_t* src);
 bool sd_sync_cache(void);
 
 sd_cid_t sd_get_CID(void);
+
+/* Number of 512-byte sectors of the physical card, 0 on error. */
+uint32_t sd_get_sector_count(void);
+
+/* Raw 16-byte CID register as sent by the card. Returns false on error. */
+bool sd_get_raw_cid(uint8_t out[16]);
