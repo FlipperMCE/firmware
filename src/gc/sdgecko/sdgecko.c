@@ -1,5 +1,6 @@
 /*
- * SDGecko Mode, Core 0 side: mode flag, card parameters, read prefetch.
+ * SDGecko Mode, Core 0 side: card parameters, read prefetch, write commit,
+ * start/stop of Core 1.
  *
  * Core 0 owns the physical SD card exclusively while this mode runs; no
  * filesystem access may happen in parallel.
@@ -12,21 +13,13 @@
 #include "debug.h"
 #include "sd.h"
 
-#include "hardware/gpio.h"
-#include "hardware/structs/watchdog.h"
 #include "hardware/sync.h"
-#include "hardware/watchdog.h"
 #include "pico/multicore.h"
 #include "pico/platform.h"
 #include "pico/time.h"
 
-#define SDG_MODE_MAGIC_RW   0x5344474Bu /* "SDGK" */
-#define SDG_MODE_MAGIC_RO   0x53444752u /* "SDGR" */
-#define SDG_MODE_SCRATCH    0           /* scratch 0..3 are unused by the SDK */
-
-/* How long the card reads as removed on a mode switch. The console only
- * re-initialises a device after it has seen it disappear. */
-#define SDG_REMOVAL_MS      1000u
+/* Upper bound for Core 1 to reach a block boundary when stopping */
+#define SDG_STOP_TIMEOUT_US 2000000u
 
 sdg_ring_t sdg_ring;
 sdg_wbuf_t sdg_wbuf;
@@ -34,53 +27,19 @@ sdg_card_t sdg_card;
 sdg_trace_ring_t sdg_trace;
 sdg_stats_t sdg_stats;
 volatile bool sdg_exit_request;
+volatile bool sdg_core1_stop, sdg_core1_stopped;
 
-/* ---------------------------------------------------------------- mode flag */
-
-static bool active;
-
-/* Card presence line (high = inserted): report the card as removed */
-static void signal_removal(void) {
-    gpio_init(PIN_SENSE);
-    gpio_put(PIN_SENSE, 0);
-    gpio_set_dir(PIN_SENSE, GPIO_OUT);
-}
-
-void sdgecko_reboot_into_mode(sdgecko_mode_t mode) {
-    uint32_t flag = 0;
-    if (mode == SDGECKO_MODE_READ_WRITE)
-        flag = SDG_MODE_MAGIC_RW;
-    else if (mode == SDGECKO_MODE_READ_ONLY)
-        flag = SDG_MODE_MAGIC_RO;
-
-    /* Look removed long enough for the console to notice, so it sees a
-     * newly inserted device after the reboot (SD Gecko <-> memory card). */
-    signal_removal();
-    sleep_ms(SDG_REMOVAL_MS);
-
-    watchdog_hw->scratch[SDG_MODE_SCRATCH] = flag;
-    watchdog_reboot(0, 0, 0);
-    while (1) {
-        tight_loop_contents();
-    }
-}
-
-bool sdgecko_active(void) {
-    return active;
-}
+static bool running;
 
 bool sdgecko_exit_requested(void) {
     return sdg_exit_request;
 }
 
-sdgecko_mode_t sdgecko_mode_requested(void) {
-    const uint32_t flag = watchdog_hw->scratch[SDG_MODE_SCRATCH];
-    watchdog_hw->scratch[SDG_MODE_SCRATCH] = 0;
-    if (flag == SDG_MODE_MAGIC_RW)
-        return SDGECKO_MODE_READ_WRITE;
-    if (flag == SDG_MODE_MAGIC_RO)
-        return SDGECKO_MODE_READ_ONLY;
-    return SDGECKO_MODE_OFF;
+void sdgecko_get_status(sdgecko_status_t *status) {
+    status->sectors = running ? sdg_card.sectors : 0;
+    status->blocks_read = sdg_stats.blocks_sent;
+    status->blocks_written = sdg_stats.blocks_written;
+    status->write_errors = sdg_stats.write_errors;
 }
 
 /* --------------------------------------------------------------------- CRC */
@@ -121,7 +80,7 @@ uint16_t __time_critical_func(sdg_crc16)(const uint8_t *data, uint32_t len) {
 
 /* --------------------------------------------------------- card parameters */
 
-static void build_csd(uint32_t sectors, bool writable) {
+static void build_csd(uint32_t sectors) {
     /* CSD version 2.0 (SDHC/SDXC). See SD Physical Layer spec 5.3.3. */
     const uint32_t c_size = sectors / 1024u - 1u;
     /* Command classes 0,2,4,5,7,8. Class 10 (switch, CMD6) is deliberately
@@ -144,7 +103,7 @@ static void build_csd(uint32_t sectors, bool writable) {
     csd[11] = 0x80;
     csd[12] = 0x0A;                                /* R2W_FACTOR = 2, WRITE_BL_LEN */
     csd[13] = 0x40;
-    csd[14] = writable ? 0x00 : 0x10;              /* TMP_WRITE_PROTECT */
+    csd[14] = 0x00;                                /* not write protected */
     csd[15] = sdg_crc7(csd, 15);
 }
 
@@ -166,7 +125,7 @@ static bool setup_card(void) {
     }
     sdg_card.cid[15] = sdg_crc7(sdg_card.cid, 15);
 
-    build_csd(sdg_card.sectors, sdg_card.writable);
+    build_csd(sdg_card.sectors);
     return true;
 }
 
@@ -225,14 +184,16 @@ static void write_task(void) {
     __dmb();
     const uint32_t lba = sdg_wbuf.lba;
     bool ok = lba < sdg_card.sectors && sd_write_sector(lba, sdg_wbuf.data);
-    if (!ok)
+    if (!ok) {
         DPRINTF("SDGecko: write error at LBA %lu\n", (unsigned long)lba);
+    }
     __dmb();
     sdg_wbuf.state = ok ? SDG_WBUF_DONE_OK : SDG_WBUF_DONE_ERROR;
 }
 
 /* ------------------------------------------------------------------- debug */
 
+#ifdef DEBUG_USB_UART
 static const char *cmd_name(uint8_t cmd) {
     switch (cmd) {
         case 0: return "GO_IDLE";
@@ -279,39 +240,70 @@ static void trace_task(void) {
         DPRINTF("SDG trace: %lu entries dropped\n", (unsigned long)dropped_reported);
     }
 }
+#else
+/* Commands are only traced to the USB serial port of debug builds */
+static void trace_task(void) {
+    sdg_trace.tail = sdg_trace.head;
+}
+#endif
 
 /* ---------------------------------------------------------------- lifecycle */
 
-void sdgecko_init(bool writable) {
+bool sdgecko_start(void) {
+    if (running)
+        return true;
     DPRINTF("SDGecko Mode: starting\n");
-    signal_removal(); /* until Core 1 is ready to answer */
-    active = true;
 
     memset(&sdg_ring, 0, sizeof(sdg_ring));
     memset(&sdg_wbuf, 0, sizeof(sdg_wbuf));
     memset(&sdg_trace, 0, sizeof(sdg_trace));
     memset((void *)&sdg_stats, 0, sizeof(sdg_stats));
     sdg_exit_request = false;
+    sdg_core1_stop = sdg_core1_stopped = false;
     prod_gen = 0;
     prod_remaining = 0;
 
     sdg_crc_init();
-    sd_init(false);
-
-    sdg_card.writable = writable;
     if (!setup_card()) {
         DPRINTF("SDGecko Mode: card setup failed, not exposing a card\n");
-        return;
+        return false;
     }
 
-    DPRINTF("SDGecko Mode: %lu sectors (%lu MiB), %s\n",
-            (unsigned long)sdg_card.sectors, (unsigned long)(sdg_card.sectors / 2048u),
-            writable ? "read/write" : "read-only");
+    DPRINTF("SDGecko Mode: %lu sectors (%lu MiB)\n",
+            (unsigned long)sdg_card.sectors, (unsigned long)(sdg_card.sectors / 2048u));
 
+    running = true;
     multicore_launch_core1(sdgecko_core1_main);
+    return true;
+}
+
+void sdgecko_stop(void) {
+    if (!running)
+        return;
+
+    /* Core 1 stops at a block boundary; a block being committed still needs
+     * Core 0 to write it. */
+    __dmb();
+    sdg_core1_stop = true;
+    const uint64_t deadline = time_us_64() + SDG_STOP_TIMEOUT_US;
+    while (!sdg_core1_stopped && time_us_64() < deadline)
+        write_task();
+    if (!sdg_core1_stopped) {
+        DPRINTF("SDGecko Mode: Core 1 did not stop in time, resetting it\n");
+    }
+
+    multicore_reset_core1();
+    sdgecko_hw_release();
+    trace_task();
+    running = false;
+    DPRINTF("SDGecko Mode: stopped (%lu blocks read, %lu written, %lu write errors)\n",
+            (unsigned long)sdg_stats.blocks_sent, (unsigned long)sdg_stats.blocks_written,
+            (unsigned long)sdg_stats.write_errors);
 }
 
 void sdgecko_task(void) {
+    if (!running)
+        return;
     write_task();
     prefetch_task();
     trace_task();

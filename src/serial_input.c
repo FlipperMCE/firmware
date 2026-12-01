@@ -16,6 +16,7 @@
 #include "mmceman/gc_mmceman.h"
 #include "sd.h"
 #include "sdgecko/sdgecko.h"
+#include "sdgecko_mode.h"
 #include "version/version.h"
 #if FLIPPERMCE_USB_MSC
 #include "usb_mass.h"
@@ -152,20 +153,35 @@ static void command(char *s) {
     if (!*s)
         return;
 
-    if (sdgecko_active()) {
-        /* Memory card state does not exist in this mode */
-        if (!strcmp(s, "help"))
-            puts("SDGecko Mode: help | version | set mode gc (back to memory card mode)");
-        else if (!strcmp(s, "version"))
-            printf("FlipperMCE %s (%s)\n", flippermce_version, flippermce_variant);
-        else if (!strcmp(s, "set mode gc") || !strcmp(s, "reset dev") || !strcmp(s, "rrr"))
-            sdgecko_reboot_into_mode(SDGECKO_MODE_OFF);
+    if (sdgecko_mode_active()) {
+        /* No memory card state in this mode */
+        if (!strcmp(s, "help")) {
+            puts("SDGecko Mode: help | version | status | set mode gc (back to memory card mode)");
 #if DEBUG_USB_UART
-        else if (!strcmp(s, "reset bl") || !strcmp(s, "blr"))
-            reset_usb_boot(0, 0);
+            puts("Debug commands: reset bl|dev (legacy blr/rrr)");
 #endif
-        else
-            puts("ERR SDGecko Mode: use set mode gc first");
+        } else if (!strcmp(s, "version")) {
+            printf("FlipperMCE %s (%s)\n", flippermce_version, flippermce_variant);
+        } else if (!strcmp(s, "status")) {
+            sdgecko_status_t st;
+            sdgecko_get_status(&st);
+            if (!sdgecko_mode_running())
+                puts("mode=sdgecko switching");
+            else
+                printf("mode=sdgecko sectors=%lu read=%lu written=%lu write_errors=%lu\n",
+                       (unsigned long)st.sectors, (unsigned long)st.blocks_read,
+                       (unsigned long)st.blocks_written, (unsigned long)st.write_errors);
+        } else if (!strcmp(s, "set mode gc")) {
+            puts(sdgecko_mode_request(false) ? "OK switching to memory card mode" : "ERR busy switching");
+#if DEBUG_USB_UART
+        } else if (!strcmp(s, "reset bl") || !strcmp(s, "blr")) {
+            reset_usb_boot(0, 0);
+        } else if (!strcmp(s, "reset dev") || !strcmp(s, "rrr")) {
+            watchdog_reboot(0, 0, 0);
+#endif
+        } else {
+            puts("ERR not available in SDGecko Mode; try help");
+        }
         return;
     }
 
@@ -183,7 +199,7 @@ static void command(char *s) {
         puts("help | version | status | ls [PATH] | stat PATH");
         puts("card next|prev|NUMBER | channel next|prev|NUMBER | game ID");
         puts("set card NUMBER [channel NUMBER] | set game ID [channel NUMBER]");
-        puts("set mode sdgecko | set mode sdgecko-ro: emulate an SD Gecko (raw microSD)");
+        puts("set mode sdgecko: emulate an SD Gecko with the raw microSD");
 #if DEBUG_USB_UART
         puts("Debug commands: reset bl|dev (legacy blr/rrr)");
 #endif
@@ -198,11 +214,7 @@ static void command(char *s) {
         puts("ERR USB storage owns the card or is switching modes");
 #endif
     } else if (!strcmp(s, "set mode sdgecko") || !strcmp(s, "sdg")) {
-        puts("OK switching to SDGecko Mode (read/write)");
-        sdgecko_reboot_into_mode(SDGECKO_MODE_READ_WRITE);
-    } else if (!strcmp(s, "set mode sdgecko-ro") || !strcmp(s, "sdr")) {
-        puts("OK switching to SDGecko Mode (read-only)");
-        sdgecko_reboot_into_mode(SDGECKO_MODE_READ_ONLY);
+        puts(sdgecko_mode_request(true) ? "OK switching to SDGecko Mode" : "ERR card busy");
     } else if (!strcmp(s, "status")) {
         if (!gc_mmceman_serial_ready())
             puts("ERR busy or unavailable");
@@ -280,7 +292,7 @@ void serial_input_task(void) {
                 line[length] = '\0';
                 if (!strcmp(line, "c+") || !strcmp(line, "c-") || !strcmp(line, "ch+") ||
                     !strcmp(line, "ch-") || !strcmp(line, "blr") || !strcmp(line, "rrr") ||
-                    !strcmp(line, "sdg") || !strcmp(line, "sdr")) {
+                    !strcmp(line, "sdg")) {
                     command(line);
                     length = 0;
                 }

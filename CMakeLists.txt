@@ -46,6 +46,7 @@ add_executable(${TARGET_NAME}
     src/main.c
     src/serial_input.c
     src/gc.c
+    src/sdgecko_mode.c
 
     src/game_db/game_db.c
     src/wear_leveling/wear_leveling.c

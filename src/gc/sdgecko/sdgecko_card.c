@@ -2,8 +2,8 @@
  * SDGecko Mode, Core 1 side: EXI transport and SD SPI-mode protocol.
  *
  * Transport model:
- *  - sdg_reader (PIO0) pushes every MOSI byte clocked while selected.
- *  - sdg_writer (PIO1) shifts out whatever is in its TX FIFO and 0xFF when it
+ *  - sdg_reader (PIO1) pushes every MOSI byte clocked while selected.
+ *  - sdg_writer (PIO0) shifts out whatever is in its TX FIFO and 0xFF when it
  *    is empty, so idle/NCR/NAC bytes need no CPU. All response and data bytes
  *    are fed by one DMA channel.
  *  - Like a real card, the writer shifts on every clock, also while CS is
@@ -48,8 +48,10 @@
 
 #include "sdgecko_spi.pio.h"
 
-#define SDG_PIO_IN  pio0 /* reader, cswatch */
-#define SDG_PIO_OUT pio1 /* writer: needs most of an instruction memory */
+/* The writer needs a whole instruction memory: PIO0, which the memory card
+ * mode releases. Reader and cswatch share PIO1 with the PSRAM driver. */
+#define SDG_PIO_IN  pio1 /* reader, cswatch */
+#define SDG_PIO_OUT pio0 /* writer */
 
 #define R1_IDLE      0x01u
 #define R1_ILLEGAL   0x04u
@@ -554,7 +556,7 @@ static void __time_critical_func(execute)(void) {
                 goto respond;
             }
             r1 = r1_base();
-            sdg_exit_request = true; /* Core 0 reboots; R1 goes out meanwhile */
+            sdg_exit_request = true; /* Core 0 switches; R1 goes out meanwhile */
             goto respond;
         default:
             break;
@@ -600,10 +602,6 @@ static void __time_critical_func(execute)(void) {
             goto respond;
         case 24: /* WRITE_BLOCK */
         case 25: /* WRITE_MULTIPLE_BLOCK */
-            if (!sdg_card.writable) {
-                r1 = R1_ILLEGAL;
-                goto respond;
-            }
             if (arg >= sdg_card.sectors) {
                 r1 = R1_ADDRESS;
                 goto respond;
@@ -753,9 +751,56 @@ static void core1_init(void) {
     gpio_put(PIN_SENSE, 1);
 }
 
+/* Stop at a block boundary: no data block being received, and a received
+ * one is on the SD card (Core 0 keeps committing while it waits). */
+static inline bool __time_critical_func(core1_can_stop)(void) {
+    return wr_state == WR_IDLE || wr_state == WR_TOKEN ||
+           (wr_state == WR_COMMIT && sdg_wbuf.state != SDG_WBUF_PENDING);
+}
+
+/* Undo what only Core 1 can (its IRQ), report the card as removed and park */
+static void core1_shutdown(void) {
+    gpio_put(PIN_SENSE, 0);
+    gpio_set_irq_enabled(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE, false);
+    irq_set_enabled(IO_IRQ_BANK0, false);
+    irq_remove_handler(IO_IRQ_BANK0, cs_irq_handler);
+
+    dma_channel_abort(tx_dma);
+    dma_channel_abort(rx_dma);
+    pio_set_sm_mask_enabled(SDG_PIO_IN, (1u << reader_sm) | (1u << cswatch_sm), false);
+    pio_sm_set_enabled(SDG_PIO_OUT, writer_sm, false);
+    pio_sm_set_consecutive_pindirs(SDG_PIO_OUT, writer_sm, PIN_GC_DO, 1, false);
+
+    __dmb();
+    sdg_core1_stopped = true;
+}
+
 void __time_critical_func(sdgecko_core1_main)(void) {
     multicore_lockout_victim_init();
     core1_init();
-    while (true)
+    while (!(sdg_core1_stop && core1_can_stop()))
         core1_step();
+    core1_shutdown();
+    while (true)
+        tight_loop_contents();
+}
+
+void sdgecko_hw_release(void) {
+    /* Normally done by core1_shutdown; repeated for a Core 1 that was reset
+     * without getting there. */
+    gpio_put(PIN_SENSE, 0);
+    pio_set_sm_mask_enabled(SDG_PIO_IN, (1u << reader_sm) | (1u << cswatch_sm), false);
+    pio_sm_set_enabled(SDG_PIO_OUT, writer_sm, false);
+    pio_sm_set_consecutive_pindirs(SDG_PIO_OUT, writer_sm, PIN_GC_DO, 1, false);
+
+    pio_remove_program(SDG_PIO_IN, &sdg_reader_program, reader_offset);
+    pio_remove_program(SDG_PIO_IN, &sdg_cswatch_program, cswatch_offset);
+    pio_remove_program(SDG_PIO_OUT, &sdg_writer_program, writer_offset);
+    pio_sm_unclaim(SDG_PIO_IN, reader_sm);
+    pio_sm_unclaim(SDG_PIO_IN, cswatch_sm);
+    pio_sm_unclaim(SDG_PIO_OUT, writer_sm);
+    dma_channel_abort(tx_dma);
+    dma_channel_abort(rx_dma);
+    dma_channel_unclaim(tx_dma);
+    dma_channel_unclaim(rx_dma);
 }

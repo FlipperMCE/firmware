@@ -68,7 +68,6 @@ extern sdg_wbuf_t sdg_wbuf;
 /* Card parameters, set by Core 0 before Core 1 is launched. */
 typedef struct {
     uint32_t sectors; /* rounded down to a CSD v2 multiple (1024) */
-    bool writable;
     uint8_t cid[16];
     uint8_t csd[16];
 } sdg_card_t;
@@ -107,6 +106,10 @@ extern sdg_stats_t sdg_stats;
 /* Set by Core 1 when the host sent the exit command (see sdgecko.h) */
 extern volatile bool sdg_exit_request;
 
+/* Stop handshake: Core 0 sets stop, Core 1 shuts its side down at a block
+ * boundary, sets stopped and parks until Core 0 resets it. */
+extern volatile bool sdg_core1_stop, sdg_core1_stopped;
+
 /* CRC helpers (tables live in RAM, initialised by sdg_crc_init on Core 0) */
 void sdg_crc_init(void);
 uint8_t sdg_crc7(const uint8_t *data, uint32_t len);
@@ -114,3 +117,7 @@ uint16_t sdg_crc16(const uint8_t *data, uint32_t len);
 
 /* Core 1 entry point */
 void sdgecko_core1_main(void);
+
+/* Core 0, with Core 1 reset: give PIO programs, state machines and DMA
+ * channels back */
+void sdgecko_hw_release(void);

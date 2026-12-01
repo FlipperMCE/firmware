@@ -9,6 +9,7 @@
 #include "mmceman/gc_mmceman.h"
 #include "oled.h"
 #include "sd.h"
+#include "sdgecko_mode.h"
 #include "serial_input.h"
 #include "settings.h"
 #include "usb_session.h"
@@ -28,7 +29,7 @@ bool usb_mass_busy(void) {
 }
 
 bool usb_mass_request(void) {
-    if (usb_mass_busy() || !gc_mmceman_storage_idle())
+    if (usb_mass_busy() || !sdgecko_mode_is_mc() || !gc_mmceman_storage_idle())
         return false;
 
     state = STORAGE_REQUESTED;

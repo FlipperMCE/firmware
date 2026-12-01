@@ -5,6 +5,11 @@ void gui_task(void);
 void gui_request_refresh(void);
 void gui_do_gc_card_switch(void);
 void gui_activate_sd_mode(void);
+/* SDGecko Mode switch (sdgecko_mode.c) */
+void gui_sdgecko_switching(void);
+void gui_sdgecko_error(const char *text);
+void gui_sdgecko_refused(void);
+void gui_sdgecko_activate(void);
 #if FLIPPERMCE_USB_MSC
 void gui_activate_usb_storage(void);
 void gui_usb_storage_denied(void);

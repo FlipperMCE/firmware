@@ -33,6 +33,7 @@
 #include "ui_theme_mono.h"
 
 #include "splash.h"
+#include "sdgecko/sdgecko.h"
 #if FLIPPERMCE_USB_MSC
 #include "usb_mass.h"
 #endif
@@ -51,6 +52,8 @@ static lv_obj_t *g_navbar, *g_write_indicator;
 static lv_obj_t *g_progress_heading, *g_progress_track, *g_progress_bar, *g_progress_pct, *g_progress_text;
 
 static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu, *scr_sd_mode;
+static lv_obj_t *scr_mode_switch, *mode_switch_text;
+static lv_obj_t *scr_sdgecko, *sdgecko_size_lbl, *sdgecko_read_lbl, *sdgecko_write_lbl, *sdgecko_err_lbl;
 static lv_obj_t *main_capacity;
 static lv_style_t style_inv, src_main_label_style;
 static lv_anim_t src_main_animation_template;
@@ -65,6 +68,8 @@ static enum {
     UI_STATE_SWITCHING,
     UI_STATE_GAME_IMG,
     UI_STATE_SD_MODE,
+    UI_STATE_MODE_SWITCH, /* memory card <-> SDGecko Mode */
+    UI_STATE_SDGECKO,
 #if FLIPPERMCE_USB_MSC
     UI_STATE_USB_STORAGE,
     UI_STATE_USB_ERROR,
@@ -74,6 +79,8 @@ static int current_progress;
 static int displayed_progress = -1;
 static bool refresh_gui;
 static bool card_loading;
+/* Screen to return to from the menu and the splash */
+static enum { HOME_MAIN, HOME_MODE_SWITCH, HOME_SDGECKO } home = HOME_MAIN;
 
 #define COLOR_FG lv_color_white()
 #define COLOR_BG lv_color_black()
@@ -185,6 +192,14 @@ static lv_obj_t *ui_label_create_at(lv_obj_t *parent, int x, int y, const char *
     lv_obj_set_align(label, LV_ALIGN_TOP_LEFT);
     lv_obj_set_pos(label, x, y);
     return label;
+}
+
+static int home_state(void) {
+    switch (home) {
+        case HOME_MODE_SWITCH: return UI_STATE_MODE_SWITCH;
+        case HOME_SDGECKO: return UI_STATE_SDGECKO;
+        default: return UI_STATE_MAIN;
+    }
 }
 
 static void update_main_capacity(void) {
@@ -324,7 +339,7 @@ static void evt_scr_menu(lv_event_t *event) {
         uint32_t key = lv_indev_get_key(lv_indev_get_act());
         log(LOG_INFO, "menu screen got key %d\n", (int)key);
         if (key == INPUT_KEY_BACK || key == INPUT_KEY_MENU) {
-            ui_state = UI_STATE_MAIN;
+            ui_state = home_state();
             lv_event_stop_bubbling(event);
         }
         time_screen = time_us_64();
@@ -491,6 +506,83 @@ static void create_sd_mode(void) {
 
 }
 
+static lv_obj_t *ui_heading(lv_obj_t *scr, const char *text) {
+    lv_obj_t *heading = ui_label_create_at(scr, 0, 0, text);
+    lv_obj_add_style(heading, &style_inv, 0);
+    lv_obj_set_size(heading, DISPLAY_WIDTH, 12);
+    lv_obj_set_style_pad_top(heading, 2, 0);
+    lv_obj_set_style_text_align(heading, LV_TEXT_ALIGN_CENTER, 0);
+    return heading;
+}
+
+static void create_mode_switch_screen(void) {
+    scr_mode_switch = ui_scr_create();
+    ui_heading(scr_mode_switch, "Switching mode");
+    mode_switch_text = ui_label_create_at(scr_mode_switch, 4, 24, "");
+    lv_obj_set_width(mode_switch_text, DISPLAY_WIDTH - 8);
+    lv_label_set_long_mode(mode_switch_text, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(mode_switch_text, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+static void evt_scr_sdgecko(lv_event_t *event) {
+    if (event->code == LV_EVENT_KEY) {
+        if (lv_indev_get_key(lv_indev_get_act()) == INPUT_KEY_MENU) {
+            lv_scr_load(scr_menu);
+            gui_menu_reset();
+            lv_event_stop_bubbling(event);
+            ui_state = UI_STATE_MENU;
+        }
+        time_screen = time_us_64();
+    }
+}
+
+static void create_sdgecko_screen(void) {
+    scr_sdgecko = ui_scr_create();
+    lv_obj_add_event_cb(scr_sdgecko, evt_scr_sdgecko, LV_EVENT_ALL, NULL);
+    ui_heading(scr_sdgecko, "SD Gecko");
+    sdgecko_size_lbl = ui_label_create_at(scr_sdgecko, 2, 14, "");
+    sdgecko_read_lbl = ui_label_create_at(scr_sdgecko, 2, 24, "");
+    sdgecko_write_lbl = ui_label_create_at(scr_sdgecko, 2, 34, "");
+    sdgecko_err_lbl = ui_label_create_at(scr_sdgecko, 2, 44, "");
+    ui_label_create_at(scr_sdgecko, 48, 54, "Menu");
+}
+
+/* Counters change constantly while the GameCube reads; a few updates a
+ * second are enough and keep the display awake during activity. */
+static void update_sdgecko_screen(bool force) {
+    static uint64_t last_update;
+    static sdgecko_status_t shown;
+    const uint64_t now = time_us_64();
+    if (!force && now - last_update < 250 * 1000)
+        return;
+    last_update = now;
+
+    sdgecko_status_t st;
+    sdgecko_get_status(&st);
+    if (!force && st.blocks_read == shown.blocks_read && st.blocks_written == shown.blocks_written &&
+        st.write_errors == shown.write_errors)
+        return;
+    if (!force)
+        oled_update_last_action_time();
+
+    const uint32_t mib = st.sectors / 2048u;
+    if (mib >= 1024u)
+        lv_label_set_text_fmt(sdgecko_size_lbl, "microSD %lu.%lu GB", (unsigned long)(mib / 1024u),
+                              (unsigned long)(mib % 1024u * 10u / 1024u));
+    else
+        lv_label_set_text_fmt(sdgecko_size_lbl, "microSD %lu MB", (unsigned long)mib);
+    /* 2048 blocks of 512 bytes per MB */
+    lv_label_set_text_fmt(sdgecko_read_lbl, "Read  %lu.%lu MB", (unsigned long)(st.blocks_read / 2048u),
+                          (unsigned long)(st.blocks_read % 2048u * 10u / 2048u));
+    lv_label_set_text_fmt(sdgecko_write_lbl, "Write %lu.%lu MB", (unsigned long)(st.blocks_written / 2048u),
+                          (unsigned long)(st.blocks_written % 2048u * 10u / 2048u));
+    if (st.write_errors)
+        lv_label_set_text_fmt(sdgecko_err_lbl, "Write errors %lu", (unsigned long)st.write_errors);
+    else
+        lv_label_set_text(sdgecko_err_lbl, "");
+    shown = st;
+}
+
 static void create_ui(void) {
     lv_style_init(&style_inv);
     lv_style_set_bg_opa(&style_inv, LV_OPA_COVER);
@@ -509,6 +601,8 @@ static void create_ui(void) {
     create_cardswitch_screen();
     create_splash();
     create_sd_mode();
+    create_mode_switch_screen();
+    create_sdgecko_screen();
 
     /* start at the splash screen */
     ui_goto_screen(scr_splash);
@@ -595,6 +689,13 @@ void gui_request_refresh(void) {
 
 
 void gui_do_gc_card_switch(void) {
+    if (home != HOME_MAIN) {
+        /* back from SDGecko Mode */
+        home = HOME_MAIN;
+        gui_menu_set_sdgecko(false);
+        if (ui_state != UI_STATE_SPLASH)
+            ui_state = UI_STATE_SWITCHING;
+    }
     card_loading = true;
     current_progress = 0;
     displayed_progress = -1;
@@ -612,6 +713,37 @@ void gui_do_gc_card_switch(void) {
 
 void gui_activate_sd_mode(void) {
     ui_state = UI_STATE_SD_MODE;
+}
+
+void gui_sdgecko_switching(void) {
+    lv_label_set_text(mode_switch_text, "Please wait");
+    oled_update_last_action_time();
+    home = HOME_MODE_SWITCH;
+    if (ui_state != UI_STATE_SPLASH)
+        ui_state = UI_STATE_MODE_SWITCH;
+}
+
+void gui_sdgecko_error(const char *text) {
+    lv_label_set_text(mode_switch_text, text);
+    oled_update_last_action_time();
+}
+
+void gui_sdgecko_refused(void) {
+    home = HOME_MAIN;
+    gui_menu_set_sdgecko(false);
+    gui_request_refresh();
+    if (ui_state != UI_STATE_SPLASH)
+        ui_state = UI_STATE_MAIN;
+}
+
+void gui_sdgecko_activate(void) {
+    input_flush();
+    home = HOME_SDGECKO;
+    gui_menu_set_sdgecko(true);
+    update_sdgecko_screen(true);
+    oled_update_last_action_time();
+    if (ui_state != UI_STATE_SPLASH)
+        ui_state = UI_STATE_SDGECKO;
 }
 
 #if FLIPPERMCE_USB_MSC
@@ -680,6 +812,12 @@ static void gui_update_state() {
             case UI_STATE_SD_MODE:
                 ui_goto_screen(scr_sd_mode);
                 break;
+            case UI_STATE_MODE_SWITCH:
+                ui_goto_screen(scr_mode_switch);
+                break;
+            case UI_STATE_SDGECKO:
+                ui_goto_screen(scr_sdgecko);
+                break;
             default:
                 break;
         }
@@ -702,7 +840,7 @@ void gui_task(void) {
     const char *folder_name = NULL;
 
     if (ui_state == UI_STATE_SPLASH && time_us_64() - time_screen >= GUI_SCREEN_IMAGE_TIMEOUT_US) {
-        ui_state = card_loading ? UI_STATE_SWITCHING : UI_STATE_MAIN;
+        ui_state = card_loading ? UI_STATE_SWITCHING : home_state();
         input_flush();
     }
     gui_update_state();
@@ -771,6 +909,10 @@ void gui_task(void) {
         }
     } else if (UI_STATE_SWITCHING == ui_state) {
         update_bar();
+        oled_update_last_action_time();
+    } else if (UI_STATE_SDGECKO == ui_state) {
+        update_sdgecko_screen(false);
+    } else if (UI_STATE_MODE_SWITCH == ui_state) {
         oled_update_last_action_time();
     }
 

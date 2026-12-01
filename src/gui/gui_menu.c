@@ -7,6 +7,7 @@
 #include "input.h"
 #include "oled.h"
 #include "sd.h"
+#include "sdgecko_mode.h"
 #include "settings.h"
 #include "splash.h"
 #include "ui_menu.h"
@@ -22,6 +23,9 @@ static lv_obj_t *menu, *main_page, *menu_screen, *option_page;
 static lv_obj_t *lbl_gc_card_restore, *lbl_gc_encoding, *lbl_gc_cardsize, *lbl_gc_game_id;
 static lv_obj_t *auto_off_lbl, *dim_lbl, *contrast_lbl, *lbl_scrn_flip, *tap_lbl;
 static lv_obj_t *reset_splash_lbl;
+static lv_obj_t *mode_lbl;
+/* Memory card only rows, hidden in SDGecko Mode */
+static lv_obj_t *tap_row, *card_settings_row, *usb_storage_row;
 #if FLIPPERMCE_USB_MSC
 static lv_obj_t *usb_storage_lbl;
 #endif
@@ -334,6 +338,37 @@ static void evt_usb_storage(lv_event_t *event) {
 }
 #endif
 
+static void evt_switch_mode(lv_event_t *event) {
+    const bool sdgecko = (intptr_t)event->user_data != 0;
+    ui_menu_set_page(menu, NULL);
+    ui_menu_set_page(menu, main_page);
+    if (sdgecko == !sdgecko_mode_is_mc())
+        ;                              /* already there (or on the way) */
+    else if (!sdgecko_mode_request(sdgecko))
+        lv_label_set_text(mode_lbl, "Busy");
+    lv_event_stop_bubbling(event);
+}
+
+static void set_row_visible(lv_obj_t *row, bool visible) {
+    if (!row)
+        return;
+    if (visible) {
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_HIDDEN);
+        if (!lv_obj_get_group(row))
+            lv_group_add_obj(lv_group_get_default(), row);
+    } else {
+        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+        lv_group_remove_obj(row);
+    }
+}
+
+void gui_menu_set_sdgecko(bool sdgecko) {
+    lv_label_set_text(mode_lbl, sdgecko ? "Gecko" : "Card");
+    set_row_visible(tap_row, !sdgecko);
+    set_row_visible(card_settings_row, !sdgecko);
+    set_row_visible(usb_storage_row, !sdgecko);
+}
+
 static void evt_set_display_dim(lv_event_t *event) {
     uint8_t timeout = (uint8_t)(intptr_t)event->user_data;
     settings_set_display_dim_timeout(timeout);
@@ -582,15 +617,45 @@ void gui_menu_create(lv_obj_t *screen) {
         create_info_row(info_page, "SD Date", text);
     }
 
+    /* Mode: memory card or SD Gecko */
+    lv_obj_t *sdgecko_warn_page = ui_menu_subpage_create(menu, "SD Gecko?");
+    {
+        static const char *const lines[] = {"GameCube gets", "raw access to the", "microSD. Card", "emulation stops."};
+        for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+            cont = ui_menu_cont_create(sdgecko_warn_page);
+            ui_label_create(cont, lines[i]);
+        }
+        cont = ui_menu_cont_create_nav(sdgecko_warn_page);
+        ui_label_create_grow(cont, "Switch");
+        lv_obj_add_event_cb(cont, evt_switch_mode, LV_EVENT_CLICKED, (void *)(intptr_t)1);
+        cont = ui_menu_cont_create_nav(sdgecko_warn_page);
+        ui_label_create_grow(cont, "Back");
+        lv_obj_add_event_cb(cont, evt_go_back, LV_EVENT_CLICKED, NULL);
+    }
+    lv_obj_t *mode_page = ui_menu_subpage_create(menu, "Mode");
+    {
+        cont = ui_menu_cont_create_nav(mode_page);
+        ui_label_create_grow(cont, "Memory Card");
+        lv_obj_add_event_cb(cont, evt_switch_mode, LV_EVENT_CLICKED, (void *)(intptr_t)0);
+        cont = ui_menu_cont_create_nav(mode_page);
+        ui_label_create_grow(cont, "SD Gecko");
+        ui_menu_set_load_page_event(menu, cont, sdgecko_warn_page);
+    }
+
     /* Main menu */
     main_page = ui_menu_subpage_create(menu, "Main Menu");
     {
         cont = ui_menu_cont_create_nav(main_page);
+        ui_label_create_grow(cont, "Mode");
+        mode_lbl = ui_label_create(cont, settings_get_sdgecko_mode() ? "Gecko" : "Card");
+        ui_menu_set_load_page_event(menu, cont, mode_page);
+
+        tap_row = cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Tap action");
         tap_lbl = ui_label_create(cont, settings_get_tap_switches_card() ? "Card" : "Chan");
         lv_obj_add_event_cb(cont, evt_tap_action, LV_EVENT_CLICKED, NULL);
 
-        cont = ui_menu_cont_create_nav(main_page);
+        card_settings_row = cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Card Settings");
         ui_label_create(cont, ">");
         ui_menu_set_load_page_event(menu, cont, gc_page);
@@ -601,7 +666,7 @@ void gui_menu_create(lv_obj_t *screen) {
         ui_menu_set_load_page_event(menu, cont, display_page);
 
 #if FLIPPERMCE_USB_MSC
-        cont = ui_menu_cont_create_nav(main_page);
+        usb_storage_row = cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "USB Storage");
         usb_storage_lbl = ui_label_create(cont, "");
         lv_obj_add_event_cb(cont, evt_usb_storage, LV_EVENT_CLICKED, NULL);

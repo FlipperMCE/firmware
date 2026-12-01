@@ -1,38 +1,34 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /*
  * SDGecko Mode: FlipperMCE emulates an SD Gecko (SD card in SPI mode on EXI)
  * backed by the raw sectors of its own microSD card. No memory card or MMCE
  * functionality is active in this mode.
  *
- * The mode is entered by rebooting with a flag in a watchdog scratch
- * register; a power cycle or any other reboot returns to normal mode.
+ * This is the card layer. Switching between memory card mode and SDGecko
+ * Mode (settings, filesystem, memory card hand-over, GUI) is done by
+ * sdgecko_mode.h.
  */
-
-typedef enum {
-    SDGECKO_MODE_OFF = 0,
-    SDGECKO_MODE_READ_WRITE,
-    SDGECKO_MODE_READ_ONLY,
-} sdgecko_mode_t;
 
 /*
- * Report the card as removed for a moment, then reboot into the given mode
- * (SDGECKO_MODE_OFF = normal mode). Does not return.
+ * Core 0. The SD card must be initialised and its filesystem unmounted:
+ * the GameCube owns the raw sectors from now on. Prepares the emulated card
+ * and starts Core 1, which reports the card as inserted. Core 1, PIO0 (all
+ * of it), two state machines on PIO1 and two DMA channels must be free.
+ * Returns false if the SD card cannot be used.
  */
-void sdgecko_reboot_into_mode(sdgecko_mode_t mode);
+bool sdgecko_start(void);
 
-/* True once sdgecko_init has been called in this boot. */
-bool sdgecko_active(void);
+/*
+ * Core 0. Lets a block write in progress finish, then stops Core 1 (it
+ * reports the card as removed first) and releases PIO and DMA again.
+ */
+void sdgecko_stop(void);
 
-/* Returns the requested mode once per boot and clears the flag. */
-sdgecko_mode_t sdgecko_mode_requested(void);
-
-/* Core 0: mount the SD card, prepare the emulated card and start Core 1. */
-void sdgecko_init(bool writable);
-
-/* Core 0: service writes, prefetch and debug output. Call continuously. */
+/* Core 0: service writes, prefetch and debug output while running. */
 void sdgecko_task(void);
 
 /*
@@ -41,14 +37,23 @@ void sdgecko_task(void);
  *
  *   0x7E 0x46 0x4D 0x4D 0x43 0x2F      CMD62, argument "FMMC", CRC7
  *
- * The card answers R1 = 0x00 (0x01 before initialisation), then reports
- * itself removed and reboots into memory card mode about a second later.
- * CMD62 is reserved for manufacturers; libogc2 and Swiss never send it, and
- * a real card answers "illegal command". Any other argument is rejected the
- * same way.
+ * The card answers R1 = 0x00 (0x01 before initialisation); FlipperMCE then
+ * switches back to memory card mode. CMD62 is reserved for manufacturers;
+ * libogc2 and Swiss never send it, and a real card answers "illegal
+ * command". Any other argument is rejected the same way.
  */
 #define SDGECKO_EXIT_CMD 62u
 #define SDGECKO_EXIT_ARG 0x464D4D43u /* "FMMC" */
 
-/* Core 0: true once the host sent the exit command. */
+/* Core 0: true once the host sent the exit command (cleared by start). */
 bool sdgecko_exit_requested(void);
+
+typedef struct {
+    uint32_t sectors;        /* emulated capacity in 512-byte sectors */
+    uint32_t blocks_read;
+    uint32_t blocks_written;
+    uint32_t write_errors;
+} sdgecko_status_t;
+
+/* Core 0: counters for the display, valid while running */
+void sdgecko_get_status(sdgecko_status_t *status);

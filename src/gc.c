@@ -23,12 +23,14 @@ void gc_open_card(void) {
 }
 
 void gc_init(void) {
-    log(LOG_INFO, "starting in GC mode\n");
-
     gc_mc_data_interface_init();
     gc_mmceman_block_init();
     gc_cardman_init();
     gui_init();
+}
+
+void gc_start(void) {
+    log(LOG_INFO, "starting in GC mode\n");
 
     /* The splash and initial card selection may write flash during startup. */
     gc_open_card();

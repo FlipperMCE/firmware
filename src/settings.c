@@ -47,6 +47,7 @@ typedef struct {
 #define SETTINGS_SYS_FLAGS_DIM_SHIFT       3u
 #define SETTINGS_SYS_FLAGS_DIM_MASK        (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
 #define SETTINGS_SYS_FLAGS_TAP_CARD        (1u << 5)
+#define SETTINGS_SYS_FLAGS_SDGECKO         (1u << 6) /* SDGecko Mode instead of memory card */
 
 _Static_assert(sizeof(settings_t) == 48, "unexpected padding in the settings structure");
 
@@ -324,6 +325,17 @@ uint8_t settings_get_display_vcomh() {
 
 bool settings_get_display_flipped() {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY);
+}
+
+bool settings_get_sdgecko_mode(void) {
+    return (settings.sys_flags & SETTINGS_SYS_FLAGS_SDGECKO) != 0;
+}
+
+void settings_set_sdgecko_mode(bool enabled) {
+    if (enabled != settings_get_sdgecko_mode()) {
+        settings.sys_flags ^= SETTINGS_SYS_FLAGS_SDGECKO;
+        SETTINGS_UPDATE_FIELD(sys_flags);
+    }
 }
 
 bool settings_get_tap_switches_card(void) {

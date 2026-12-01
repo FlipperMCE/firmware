@@ -926,6 +926,42 @@ bool gc_memory_card_try_exit(void) {
 }
 #endif
 
+/*
+ * After a successful gc_memory_card_exit(): stop Core 1 and give back
+ * everything gc_memory_card_main() took (PIO0 programs and state machines,
+ * DMA channels, the GPIO IRQ handler, the exit spin lock), so another mode
+ * can use Core 1 and PIO0. gc_memory_card_main() can be launched again.
+ */
+void gc_memory_card_stop(void) {
+    if (memcard_running)
+        return;
+
+    multicore_reset_core1();
+
+    callbacks[1] = NULL;
+    irq_remove_handler(IO_IRQ_BANK0, RAM_gpio_default_irq_handler);
+    critical_section_deinit(&exit_crit);
+
+    pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
+    pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, false);
+    pio_remove_program(pio0, &cmd_reader_program, cmd_reader.offset);
+    pio_remove_program(pio0, &dat_writer_program, dat_writer.offset);
+    pio_remove_program(pio0, &clock_probe_program, clock_probe.offset);
+    pio_sm_unclaim(pio0, cmd_reader.sm);
+    pio_sm_unclaim(pio0, dat_writer.sm);
+    pio_sm_unclaim(pio0, clock_probe.sm);
+
+    const uint channels[] = {DMA_WAIT_CHAN, DMA_WRITE_CHAN, DMA_BLOCK_READ_CHAN};
+    for (unsigned i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i) {
+        dma_channel_abort(channels[i]);
+        dma_channel_acknowledge_irq0(channels[i]);
+        dma_channel_unclaim(channels[i]);
+    }
+
+    gpio_put(PIN_MC_CONNECTED, 0);
+    gpio_put(PIN_GC_INT, 1);
+}
+
 void gc_memory_card_enter(void) {
     if (memcard_running)
         return;

@@ -156,6 +156,10 @@ static void psram_run_tests(void) {
 void psram_init(void) {
     uint32_t offset;
 
+    /* Fixed state machine: claim it so drivers that pick a free one later
+     * (SDGecko Mode shares this PIO) cannot take it. */
+    pio_sm_claim(spi.pio, spi.sm);
+
     gpio_init(spi.cs_pin);
     gpio_put(spi.cs_pin, 1);
     gpio_set_dir(spi.cs_pin, GPIO_OUT);
