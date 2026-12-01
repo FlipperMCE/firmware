@@ -329,3 +329,13 @@ extern "C" sd_cid_t sd_get_CID(void) {
     }
     return out_cid;
 }
+
+extern "C" bool sd_get_raw_cid(uint8_t out[16]) {
+    static_assert(sizeof(cid_t) == 16, "cid_t must be the raw CID register");
+    cid_t cid;
+    if (!sd.card()->readCID(&cid)) {
+        return false;
+    }
+    memcpy(out, &cid, sizeof(cid));
+    return true;
+}

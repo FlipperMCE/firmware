@@ -20,6 +20,7 @@
 #include "psram/psram.h"
 
 #include "gc.h"
+#include "sdgecko/sdgecko.h"
 
 #include "game_db/game_db.h"
 #if FLIPPERMCE_USB_MSC
@@ -90,6 +91,20 @@ int main() {
 #if FLIPPERMCE_USB_MSC
     usb_session_task();
 #endif
+
+    const sdgecko_mode_t sdgecko_mode = sdgecko_mode_requested();
+    if (sdgecko_mode != SDGECKO_MODE_OFF) {
+        sdgecko_init(sdgecko_mode == SDGECKO_MODE_READ_WRITE);
+        while (1) {
+            debug_task();
+            serial_input_task();
+            sdgecko_task();
+            if (sdgecko_exit_requested()) {
+                DPRINTF("SDGecko Mode: exit command, back to memory card mode\n");
+                sdgecko_reboot_into_mode(SDGECKO_MODE_OFF);
+            }
+        }
+    }
 
     psram_init();
 #if !FLIPPER

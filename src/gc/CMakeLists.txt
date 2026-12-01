@@ -6,6 +6,8 @@ add_library(gc_card STATIC
                 ${CMAKE_CURRENT_SOURCE_DIR}/card_emu/gc_mc_data_interface.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/card_emu/gc_unlock.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/gc_cardman.c
+                ${CMAKE_CURRENT_SOURCE_DIR}/sdgecko/sdgecko.c
+                ${CMAKE_CURRENT_SOURCE_DIR}/sdgecko/sdgecko_card.c
             )
 
 target_include_directories(gc_card
@@ -21,6 +23,7 @@ target_link_libraries(gc_card PRIVATE
             hardware_pio
             hardware_flash
             hardware_dma
+            hardware_watchdog
             sd_fat
             )
 
@@ -34,3 +37,7 @@ pico_generate_pio_header(gc_card ${CMAKE_CURRENT_LIST_DIR}/../psram/qspi.pio)
 configure_file(${CMAKE_CURRENT_LIST_DIR}/card_emu/gc_mc_spi.pio ${CMAKE_CURRENT_BINARY_DIR}/gc_mc_spi.pio)
 
 pico_generate_pio_header(gc_card ${CMAKE_CURRENT_BINARY_DIR}/gc_mc_spi.pio)
+
+configure_file(${CMAKE_CURRENT_LIST_DIR}/sdgecko/sdgecko_spi.pio ${CMAKE_CURRENT_BINARY_DIR}/sdgecko_spi.pio)
+
+pico_generate_pio_header(gc_card ${CMAKE_CURRENT_BINARY_DIR}/sdgecko_spi.pio)
