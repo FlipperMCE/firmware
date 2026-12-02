@@ -383,9 +383,8 @@ static void test_idle_exit(void) {
     /* The host has seen a pending MMCE INT already: it must not hold the exit back. */
     mce_interrupt_pending = true;
 
+    /* A switched-off console keeps the select line low: no reason to wait */
     pins[PIN_GC_SEL] = false;
-    assert(!exit_at_idle());
-    pins[PIN_GC_SEL] = true;
     rx_level = 1;
     assert(!exit_at_idle());
     rx_level = 0;

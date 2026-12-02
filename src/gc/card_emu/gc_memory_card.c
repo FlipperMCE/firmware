@@ -274,10 +274,11 @@ static bool __time_critical_func(wait_for_deselect)(void) {
     return true;
 }
 
-/* Claim the exit request at the command boundary, before Core 0 can cancel it. */
+/* Claim the exit request at the command boundary, before Core 0 can cancel it.
+ * Like sd2psXtd this does not wait for a deselect: a console that is switched
+ * off keeps the select line low. No command byte may have arrived yet. */
 static bool __time_critical_func(exit_at_idle)(void) {
-    if (completion_scheduled || !gpio_get(PIN_GC_SEL) || mmceman_cmd
-        || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
+    if (completion_scheduled || mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
         return false;
 
     /* A pending MMCE INT only clears with the host's next command, and the host
@@ -287,8 +288,7 @@ static bool __time_critical_func(exit_at_idle)(void) {
         return false;
 
     critical_section_enter_blocking(&exit_crit);
-    bool accepted = mc_exit_request == MC_EXIT_IDLE && gpio_get(PIN_GC_SEL)
-        && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm);
+    bool accepted = mc_exit_request == MC_EXIT_IDLE && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm);
     if (accepted) {
         gpio_set_irq_enabled(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE, false);
         pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
@@ -741,8 +741,14 @@ static void __time_critical_func(mc_main_loop)(void) {
     uint8_t res;
 
     while (mc_exit_request != MC_EXIT_NOW) {
-        if (!wait_for_deselect())
-            return;
+        /* Between commands: also take a pending exit while the console keeps
+         * the card selected (switched off during a transaction) */
+        while (!reset) {
+            if (mc_exit_request == MC_EXIT_NOW
+                || (mc_exit_request != MC_EXIT_NONE && exit_at_idle()))
+                return;
+            tight_loop_contents();
+        }
 
         update_card_interrupt();
         reset = 0;
