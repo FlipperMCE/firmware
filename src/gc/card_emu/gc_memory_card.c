@@ -544,7 +544,9 @@ static void __time_critical_func(mc_block_start_read)(void) {
 /* IMM readers clock a ready sector right after 8B 21 00, sooner than the
  * command can be decoded. Queue it once the third byte started (byte boundary
  * IRQ 6 cleared after the second byte): the writer then sends it from the
- * next byte boundary on. Called after 0x8B, before the second byte is read. */
+ * next byte boundary on. Called after 0x8B, before the second byte is read,
+ * for the first command after the ready INT only: the second byte decides
+ * late, and Get Device ID answers from the third byte on. */
 static bool __time_critical_func(mc_block_queue)(void) {
     /* Set up already unless memory card commands came in between */
     if (dma_channel_hw_addr(DMA_BLOCK_READ_CHAN)->read_addr != (uintptr_t)block_buffer)
@@ -567,13 +569,15 @@ static void __time_critical_func(mc_block_unqueue)(void) {
     restore_interrupts(irq_state);
 }
 
-static void __time_critical_func(mc_block_read)(void) {
+static void __time_critical_func(mc_block_read)(bool queued) {
     uint8_t _;
     gc_receiveOrNextCmd(&_);
     if (!block_buffer)
         return;
 
-    if (!start_exi_dma(1u << DMA_WAIT_CHAN)
+    if (!queued && dma_channel_hw_addr(DMA_BLOCK_READ_CHAN)->read_addr != (uintptr_t)block_buffer)
+        mc_block_dma_setup();
+    if (!start_exi_dma((queued ? 0 : 1u << DMA_BLOCK_READ_CHAN) | (1u << DMA_WAIT_CHAN))
         || !gc_mc_wait_dma(DMA_WAIT_CHAN) || !gc_mc_wait_dma(DMA_BLOCK_READ_CHAN))
         return;
 
@@ -626,14 +630,15 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
         notify_mce();
 }
 
-static void __time_critical_func(mc_mce_cmd)(void) {
+static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
     uint8_t cmd;
     uint8_t mode;
-    /* A ready sector is fetched with 0x21 next, see mc_block_queue() */
-    if (block_buffer && !mc_block_queue())
+    /* After its ready INT a sector is fetched with 0x21 next, see mc_block_queue() */
+    bool queued = sector_ready && block_buffer;
+    if (queued && !mc_block_queue())
         return;
     gc_receiveOrNextCmd(&cmd);
-    if (block_buffer && cmd != MCE_CMD_BLOCK_READ)
+    if (queued && cmd != MCE_CMD_BLOCK_READ)
         mc_block_unqueue();
     switch (cmd) {
         case MCE_GET_DEV_ID:
@@ -660,7 +665,7 @@ static void __time_critical_func(mc_mce_cmd)(void) {
             mc_block_start_read();
             break;
         case MCE_CMD_BLOCK_READ:
-            mc_block_read();
+            mc_block_read(queued);
             break;
         case MCE_CMD_BLOCK_START_WRITE:
             mc_block_start_write();
@@ -748,6 +753,7 @@ static void __time_critical_func(mc_main_loop)(void) {
         if (res == RECEIVE_RESET)
             continue;
 
+        bool sector_ready = mce_interrupt_pending;
         if (mce_interrupt_pending) {
             mce_interrupt_pending = false;
             update_card_interrupt();
@@ -787,7 +793,7 @@ static void __time_critical_func(mc_main_loop)(void) {
                 update_card_interrupt();
                 break;
             case GC_MCE_CMD_IDENTIFIER:
-                mc_mce_cmd();
+                mc_mce_cmd(sector_ready);
                 break;
             case GC_MC_ERASE_SECTOR_CMD:
                 if (!completion_scheduled)
