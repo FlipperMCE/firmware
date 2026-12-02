@@ -17,6 +17,7 @@
 - Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
 - Fixed MMCE block reads by loaders that read the sector right after the read command, such as older gekkoboot builds: the data arrived one byte late and booting from MMCE failed.
 - Fixed the memory card not being detected by games after booting from MMCE: a card switch no longer waits for a pending MMCE interrupt.
+- Fixed release builds stopping at startup after a reset without power loss (e.g. after flashing), until the device was unplugged: the PSRAM was still in QPI mode.
 - Fixed games missing from the GameDB: their name is decoded from the loader and shown as transmitted.
 - Fixed a missing game name after setting a game ID.
 - Fixed switching cards while the card image screen was shown.
