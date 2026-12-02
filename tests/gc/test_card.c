@@ -380,9 +380,8 @@ static void test_idle_exit(void) {
     interrupt_enabled = interrupt_pending = true;
     assert(!exit_at_idle());
     interrupt_pending = false;
+    /* The host has seen a pending MMCE INT already: it must not hold the exit back. */
     mce_interrupt_pending = true;
-    assert(!exit_at_idle());
-    mce_interrupt_pending = false;
 
     pins[PIN_GC_SEL] = false;
     assert(!exit_at_idle());

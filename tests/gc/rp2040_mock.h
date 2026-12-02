@@ -7,8 +7,8 @@
 
 typedef unsigned int uint;
 typedef volatile uint8_t io_rw_8;
-typedef struct { uint32_t rxf[4], txf[4]; } mock_pio_t, *PIO;
-typedef struct { uint32_t transfer_count; } dma_channel_hw_t;
+typedef struct { uint32_t rxf[4], txf[4], irq; } mock_pio_t, *PIO;
+typedef struct { uint32_t read_addr, transfer_count; } dma_channel_hw_t;
 typedef struct { uint32_t ints[4]; } io_bank0_irq_ctrl_hw_t;
 typedef struct {
     uint32_t intr[4];
@@ -79,6 +79,7 @@ static void gc_dirty_mark(uint32_t segment);
 
 #define __dmb() ((void)0)
 #define critical_section_init(crit) ((void)(crit))
+#define critical_section_deinit(crit) ((void)(crit))
 #define get_core_num() 1u
 #define pio_sm_is_tx_fifo_full(...) false
 #define pio_sm_put(...) ((void)0)
@@ -90,6 +91,10 @@ static void gc_dirty_mark(uint32_t segment);
 #define pio_remove_program(...) ((void)0)
 #define pio_claim_unused_sm(...) 0
 #define pio_sm_unclaim(...) ((void)0)
+#define pio_sm_claim(...) ((void)0)
+#define pio_encode_out(...) 0
+#define pio_null 0
+#define dat_writer_wrap_target 0
 #define pio_get_dreq(...) 0
 #define pio_spi_init(...) ((void)0)
 #define pio_qspi_init(...) ((void)0)
@@ -109,6 +114,7 @@ static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled);
 #define irq_set_enabled(...) ((void)0)
 #define irq_set_exclusive_handler(...) ((void)0)
 #define dma_claim_unused_channel(...) 0
+#define dma_channel_unclaim(...) ((void)0)
 #define dma_channel_get_default_config(...) 0
 #define dma_channel_set_irq0_enabled(...) ((void)0)
 #define dma_channel_set_read_addr(...) ((void)0)
