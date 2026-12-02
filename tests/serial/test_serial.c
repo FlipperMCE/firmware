@@ -26,13 +26,13 @@ device_mode_t device_mode_get(void) { return mode; }
 bool device_mode_request(device_mode_t target) { requested = target; return true; }
 bool sdgecko_mode_running(void) { return true; }
 void sdgecko_get_status(sdgecko_status_t *status) { *status = (sdgecko_status_t){0}; }
-bool gc_mmceman_serial_ready(void) { return ready; }
-bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
+bool gc_mmceman_ready(void) { return ready; }
+bool gc_mmceman_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
     (void)command; (void)mode;
     if (!ready) return false;
     ++calls; selected = number; selected_channel = channel; return true;
 }
-bool gc_mmceman_serial_select_game(const char *id, uint16_t channel) {
+bool gc_mmceman_select_game(const char *id, uint16_t channel) {
     if (!ready) return false;
     assert(!strcmp(id, "GZLE"));
     ++calls; selected_channel = channel; return true;

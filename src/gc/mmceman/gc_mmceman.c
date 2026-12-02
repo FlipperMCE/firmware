@@ -41,7 +41,7 @@ volatile uint8_t mmceman_mode;
 volatile uint16_t mmceman_cnum;
 
 char mmceman_gameid[251] = {0x00};
-char mmceman_game_name[64] = {0x00};
+char mmceman_game_name[MMCEMAN_GAME_NAME_SIZE] = {0x00};
 static uint64_t mmceman_switching_timeout = 0;
 
 static bool select_game(const char *requested_id, uint16_t channel) {
@@ -75,37 +75,46 @@ bool gc_mmceman_storage_idle(void) {
            !gc_mc_data_interface_write_occured() && !gc_dirty_activity;
 }
 
-bool gc_mmceman_serial_ready(void) {
-    return gc_mmceman_storage_idle() && !input_is_any_down();
-}
-
-bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
-    if (mode > MMCEMAN_MODE_PREV || !gc_mmceman_serial_ready())
-        return false;
+/* Card or channel by number, or the next or previous one. A channel along
+ * with a card number selects both at once. */
+static bool select_card(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
     if (channel && (command != MMCEMAN_CMDS_SET_CARD || mode != MMCEMAN_MODE_NUM))
         return false;
+    log(LOG_INFO, "%s: command %u mode %u number %u\n", __func__, command, mode, number);
     if (command == MMCEMAN_CMDS_SET_CARD) {
         if (mode == MMCEMAN_MODE_NUM)
             return gc_cardman_set_idx(number, channel);
         if (mode == MMCEMAN_MODE_NEXT)
             gc_cardman_next_idx();
-        else
+        else if (mode == MMCEMAN_MODE_PREV)
             gc_cardman_prev_idx();
+        else
+            return false;
     } else if (command == MMCEMAN_CMDS_SET_CHANNEL) {
         if (mode == MMCEMAN_MODE_NUM)
             return gc_cardman_set_channel(number);
         if (mode == MMCEMAN_MODE_NEXT)
             gc_cardman_next_channel();
-        else
+        else if (mode == MMCEMAN_MODE_PREV)
             gc_cardman_prev_channel();
+        else
+            return false;
     } else {
         return false;
     }
     return true;
 }
 
-bool gc_mmceman_serial_select_game(const char *game_id, uint16_t channel) {
-    if (!gc_mmceman_serial_ready() || !settings_get_gc_game_id())
+bool gc_mmceman_ready(void) {
+    return gc_mmceman_storage_idle() && !input_is_any_down();
+}
+
+bool gc_mmceman_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
+    return gc_mmceman_ready() && select_card(command, mode, number, channel);
+}
+
+bool gc_mmceman_select_game(const char *game_id, uint16_t channel) {
+    if (!gc_mmceman_ready() || !settings_get_gc_game_id())
         return false;
     return select_game(game_id, channel);
 }
@@ -114,36 +123,15 @@ void gc_mmceman_task(void) {
     if ((mmceman_cmd != 0) && (!gc_mc_data_interface_write_occured())) {
         switch (mmceman_cmd) {
             case MMCEMAN_CMDS_SET_CARD:
-                if (mmceman_mode == MMCEMAN_MODE_NUM) {
-                    gc_cardman_set_idx(mmceman_cnum, 0);
-                    log(LOG_INFO, "set num idx\n");
-                } else if (mmceman_mode == MMCEMAN_MODE_NEXT) {
-                    gc_cardman_next_idx();
-                    log(LOG_INFO, "set next idx\n");
-                } else if (mmceman_mode == MMCEMAN_MODE_PREV) {
-                    gc_cardman_prev_idx();
-                    log(LOG_INFO, "set prev idx\n");
-                }
-                break;
-
             case MMCEMAN_CMDS_SET_CHANNEL:
-                if (mmceman_mode == MMCEMAN_MODE_NUM) {
-                    gc_cardman_set_channel(mmceman_cnum);
-                    log(LOG_INFO, "set num channel\n");
-                } else if (mmceman_mode == MMCEMAN_MODE_NEXT) {
-                    gc_cardman_next_channel();
-                    log(LOG_INFO, "set next channel\n");
-                } else if (mmceman_mode == MMCEMAN_MODE_PREV) {
-                    gc_cardman_prev_channel();
-                    log(LOG_INFO, "set prev channel\n");
-                }
+                select_card(mmceman_cmd, mmceman_mode, mmceman_cnum, 0);
                 break;
 
             case MMCEMAN_CMDS_SET_GAMEID:
                 select_game(mmceman_gameid, 0);
                 /* fall through */
             case MMCEMAN_CMDS_SET_GAMENAME: {
-                char game_name[64] = {0x00};
+                char game_name[MMCEMAN_GAME_NAME_SIZE] = {0x00};
                 game_db_get_current_name(game_name, sizeof(game_name));
                 if (!game_name[0] && mmceman_game_name[0]) {
                     game_db_set_game_name(mmceman_game_name);

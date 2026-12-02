@@ -595,7 +595,7 @@ static void __time_critical_func(mc_block_start_write)(void) {
 }
 
 static void __time_critical_func(mc_block_write)(void) {
-    uint8_t *buffer = gc_mmceman_get_write_block();
+    uint8_t *buffer = gc_mmceman_block_write_buffer();
     if (!buffer)
         return;
 
@@ -770,12 +770,14 @@ static void __time_critical_func(mc_main_loop)(void) {
                 else
                     mc_unlock();
                 break;
-            case GC_MC_INTERRUPT_ENABLE_CMD:
-                if (gc_receive(&_) == RECEIVE_OK) {
-                    interrupt_enabled = (_ & 1u) != 0;
+            case GC_MC_INTERRUPT_ENABLE_CMD: {
+                uint8_t enable;
+                if (gc_receive(&enable) == RECEIVE_OK) {
+                    interrupt_enabled = (enable & 1u) != 0;
                     update_card_interrupt();
                 }
                 break;
+            }
             case GC_MC_GET_CARD_STATE_CMD: // Get card state
                 // GC is already transferring second byte - we need to respond with 3rd byte
                 gc_mc_respond(card_state);

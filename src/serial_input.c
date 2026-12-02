@@ -87,7 +87,7 @@ static void select_card(uint8_t command, char *arg) {
         }
         number = (uint16_t)value;
     }
-    if (!gc_mmceman_serial_select(command, mode, number, channel))
+    if (!gc_mmceman_select(command, mode, number, channel))
         puts("ERR selection rejected or busy");
     else
         puts("OK selection requested");
@@ -103,7 +103,7 @@ static void inspect_path(const char *path, bool list) {
         }
         path = "/";
     }
-    if (!gc_mmceman_serial_ready()) {
+    if (!gc_mmceman_ready()) {
         puts("ERR busy or unavailable");
         return;
     }
@@ -140,7 +140,160 @@ static void inspect_path(const char *path, bool list) {
     sd_close(fd);
 }
 
+static void cmd_help(char *arg) {
+    (void)arg;
+    switch (device_mode_get()) {
+        case DEVICE_MODE_SDGECKO:
+            puts("SDGecko Mode: help | version | status | set mode gc (back to memory card mode)");
+            break;
+        case DEVICE_MODE_USB_STORAGE:
+            puts("help | version | set mode gc (retry failed remount)");
+            return;
+        case DEVICE_MODE_MC:
+            puts("set mode mass: expose the microSD over USB until eject");
+            puts("help | version | status | ls [PATH] | stat PATH");
+            puts("card next|prev|NUMBER | channel next|prev|NUMBER | game ID");
+            puts("set card NUMBER [channel NUMBER] | set game ID [channel NUMBER]");
+            puts("set mode sdgecko: emulate an SD Gecko with the raw microSD");
+            break;
+    }
+#if DEBUG_USB_UART
+    puts("Debug commands: reset bl|dev (legacy blr/rrr)");
+#endif
+}
+
+static void cmd_version(char *arg) {
+    (void)arg;
+    printf("FlipperMCE %s (%s)\n", flippermce_version, flippermce_variant);
+}
+
+static void cmd_status(char *arg) {
+    (void)arg;
+    if (device_mode_get() == DEVICE_MODE_SDGECKO) {
+        sdgecko_status_t st;
+        sdgecko_get_status(&st);
+        if (!sdgecko_mode_running())
+            puts("mode=sdgecko switching");
+        else
+            printf("mode=sdgecko sectors=%lu read=%lu written=%lu write_errors=%lu\n",
+                   (unsigned long)st.sectors, (unsigned long)st.blocks_read,
+                   (unsigned long)st.blocks_written, (unsigned long)st.write_errors);
+    } else if (!gc_mmceman_ready()) {
+        puts("ERR busy or unavailable");
+    } else {
+        printf("card=%d channel=%d folder=%s\n", gc_cardman_get_idx(), gc_cardman_get_channel(), gc_cardman_get_folder_name());
+    }
+}
+
+static void cmd_mode_gc(char *arg) {
+    (void)arg;
+    switch (device_mode_get()) {
+        case DEVICE_MODE_MC:
+            puts("ERR already in memory card mode");
+            break;
+        case DEVICE_MODE_SDGECKO:
+            puts(device_mode_request(DEVICE_MODE_MC) ? "OK switching to memory card mode" : "ERR busy switching");
+            break;
+        case DEVICE_MODE_USB_STORAGE:
+            puts(device_mode_request(DEVICE_MODE_MC) ? "OK SD remount requested" : "ERR eject the USB drive first");
+            break;
+    }
+}
+
+static void cmd_mode_mass(char *arg) {
+    (void)arg;
+    puts(device_mode_request(DEVICE_MODE_USB_STORAGE) ? "OK USB storage requested" : "ERR card busy");
+}
+
+static void cmd_mode_sdgecko(char *arg) {
+    (void)arg;
+    puts(device_mode_request(DEVICE_MODE_SDGECKO) ? "OK switching to SDGecko Mode" : "ERR card busy");
+}
+
+static void cmd_card(char *arg) {
+    select_card(MMCEMAN_CMDS_SET_CARD, arg);
+}
+
+static void cmd_channel(char *arg) {
+    select_card(MMCEMAN_CMDS_SET_CHANNEL, arg);
+}
+
+static void cmd_game(char *id) {
+    uint16_t channel = 0;
+    bool valid = optional_channel(id, &channel) && strlen(id) == 4;
+    for (size_t i = 0; valid && i < 4; ++i)
+        valid = (id[i] >= 'A' && id[i] <= 'Z') || (id[i] >= '0' && id[i] <= '9');
+    if (!valid)
+        puts("ERR expected four uppercase letters or digits, optionally channel NUMBER (1-255)");
+    else if (!gc_mmceman_select_game(id, channel))
+        puts("ERR game ID rejected or busy");
+    else
+        puts("OK selection requested");
+}
+
+static void cmd_ls(char *path) {
+    inspect_path(path, true);
+}
+
+static void cmd_stat(char *path) {
+    inspect_path(path, false);
+}
+
+#if DEBUG_USB_UART
+static void cmd_reset_bl(char *arg) {
+    (void)arg;
+    reset_usb_boot(0, 0);
+}
+
+static void cmd_reset_dev(char *arg) {
+    (void)arg;
+    watchdog_reboot(0, 0, 0);
+}
+#endif
+
+/* Modes a command is available in */
+#define IN_MC      (1u << DEVICE_MODE_MC)
+#define IN_SDGECKO (1u << DEVICE_MODE_SDGECKO)
+#define IN_USB     (1u << DEVICE_MODE_USB_STORAGE)
+#define IN_ALL     (IN_MC | IN_SDGECKO | IN_USB)
+
+/* A name ending in a space takes an argument; the others must match exactly
+ * and get an empty one. */
+static const struct {
+    const char *name;
+    uint8_t modes;
+    void (*run)(char *arg);
+} commands[] = {
+    {"help",             IN_ALL,             cmd_help},
+    {"version",          IN_ALL,             cmd_version},
+    {"status",           IN_MC | IN_SDGECKO, cmd_status},
+    {"set mode gc",      IN_ALL,             cmd_mode_gc},
+    {"set mode mass",    IN_MC,              cmd_mode_mass},
+    {"set mode sdgecko", IN_MC,              cmd_mode_sdgecko},
+    {"card ",            IN_MC,              cmd_card},
+    {"channel ",         IN_MC,              cmd_channel},
+    {"game ",            IN_MC,              cmd_game},
+    {"ls",               IN_MC,              cmd_ls},
+    {"ls ",              IN_MC,              cmd_ls},
+    {"stat",             IN_MC,              cmd_stat},
+    {"stat ",            IN_MC,              cmd_stat},
+#if DEBUG_USB_UART
+    {"reset bl",         IN_ALL,             cmd_reset_bl},
+    {"reset dev",        IN_ALL,             cmd_reset_dev},
+#endif
+};
+
+/* Short and legacy spellings */
+static const struct {
+    const char *alias, *command;
+} aliases[] = {
+    {"c+", "card next"}, {"c-", "card prev"}, {"ch+", "channel next"}, {"ch-", "channel prev"},
+    {"sdg", "set mode sdgecko"}, {"blr", "reset bl"}, {"rrr", "reset dev"},
+    {"set card ", "card "}, {"set channel ", "channel "}, {"set game ", "game "},
+};
+
 static void command(char *s) {
+    char expanded[LINE_SIZE + 16];
     while (*s == ' ')
         ++s;
     size_t n = strlen(s);
@@ -149,106 +302,30 @@ static void command(char *s) {
     if (!*s)
         return;
 
-    if (device_mode_get() == DEVICE_MODE_SDGECKO) {
-        /* No memory card state in this mode */
-        if (!strcmp(s, "help")) {
-            puts("SDGecko Mode: help | version | status | set mode gc (back to memory card mode)");
-#if DEBUG_USB_UART
-            puts("Debug commands: reset bl|dev (legacy blr/rrr)");
-#endif
-        } else if (!strcmp(s, "version")) {
-            printf("FlipperMCE %s (%s)\n", flippermce_version, flippermce_variant);
-        } else if (!strcmp(s, "status")) {
-            sdgecko_status_t st;
-            sdgecko_get_status(&st);
-            if (!sdgecko_mode_running())
-                puts("mode=sdgecko switching");
-            else
-                printf("mode=sdgecko sectors=%lu read=%lu written=%lu write_errors=%lu\n",
-                       (unsigned long)st.sectors, (unsigned long)st.blocks_read,
-                       (unsigned long)st.blocks_written, (unsigned long)st.write_errors);
-        } else if (!strcmp(s, "set mode gc")) {
-            puts(device_mode_request(DEVICE_MODE_MC) ? "OK switching to memory card mode" : "ERR busy switching");
-#if DEBUG_USB_UART
-        } else if (!strcmp(s, "reset bl") || !strcmp(s, "blr")) {
-            reset_usb_boot(0, 0);
-        } else if (!strcmp(s, "reset dev") || !strcmp(s, "rrr")) {
-            watchdog_reboot(0, 0, 0);
-#endif
-        } else {
-            puts("ERR not available in SDGecko Mode; try help");
+    for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); ++i) {
+        size_t len = strlen(aliases[i].alias);
+        bool prefix = aliases[i].alias[len - 1] == ' ';
+        if (prefix ? !strncmp(s, aliases[i].alias, len) : !strcmp(s, aliases[i].alias)) {
+            snprintf(expanded, sizeof(expanded), "%s%s", aliases[i].command, s + len);
+            s = expanded;
+            break;
         }
+    }
+
+    const device_mode_t mode = device_mode_get();
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+        size_t len = strlen(commands[i].name);
+        bool takes_arg = commands[i].name[len - 1] == ' ';
+        if (takes_arg ? strncmp(s, commands[i].name, len) : strcmp(s, commands[i].name))
+            continue;
+        if (!(commands[i].modes & (1u << mode)))
+            puts(mode == DEVICE_MODE_SDGECKO ? "ERR not available in SDGecko Mode; try help"
+                                             : "ERR USB storage owns the card or is switching modes");
+        else
+            commands[i].run(s + len); /* the argument, or the empty end */
         return;
     }
-
-    if (!strncmp(s, "set card ", 9) || !strncmp(s, "set channel ", 12) || !strncmp(s, "set game ", 9))
-        s += 4;
-
-    if (!strcmp(s, "help")) {
-        if (device_mode_get() == DEVICE_MODE_USB_STORAGE) {
-            puts("help | version | set mode gc (retry failed remount)");
-            return;
-        }
-        puts("set mode mass: expose the microSD over USB until eject");
-        puts("help | version | status | ls [PATH] | stat PATH");
-        puts("card next|prev|NUMBER | channel next|prev|NUMBER | game ID");
-        puts("set card NUMBER [channel NUMBER] | set game ID [channel NUMBER]");
-        puts("set mode sdgecko: emulate an SD Gecko with the raw microSD");
-#if DEBUG_USB_UART
-        puts("Debug commands: reset bl|dev (legacy blr/rrr)");
-#endif
-    } else if (!strcmp(s, "version")) {
-        printf("FlipperMCE %s (%s)\n", flippermce_version, flippermce_variant);
-    } else if (!strcmp(s, "set mode gc") && device_mode_get() == DEVICE_MODE_USB_STORAGE) {
-        puts(device_mode_request(DEVICE_MODE_MC) ? "OK SD remount requested" : "ERR eject the USB drive first");
-    } else if (device_mode_get() == DEVICE_MODE_USB_STORAGE) {
-        puts("ERR USB storage owns the card or is switching modes");
-    } else if (!strcmp(s, "set mode mass")) {
-        puts(device_mode_request(DEVICE_MODE_USB_STORAGE) ? "OK USB storage requested" : "ERR card busy");
-    } else if (!strcmp(s, "set mode gc")) {
-        puts("ERR already in memory card mode");
-    } else if (!strcmp(s, "set mode sdgecko") || !strcmp(s, "sdg")) {
-        puts(device_mode_request(DEVICE_MODE_SDGECKO) ? "OK switching to SDGecko Mode" : "ERR card busy");
-    } else if (!strcmp(s, "status")) {
-        if (!gc_mmceman_serial_ready())
-            puts("ERR busy or unavailable");
-        else
-            printf("card=%d channel=%d folder=%s\n", gc_cardman_get_idx(), gc_cardman_get_channel(), gc_cardman_get_folder_name());
-    } else if (!strncmp(s, "card ", 5)) {
-        select_card(MMCEMAN_CMDS_SET_CARD, s + 5);
-    } else if (!strncmp(s, "channel ", 8)) {
-        select_card(MMCEMAN_CMDS_SET_CHANNEL, s + 8);
-    } else if (!strcmp(s, "c+") || !strcmp(s, "c-")) {
-        select_card(MMCEMAN_CMDS_SET_CARD, s + 1);
-    } else if (!strcmp(s, "ch+") || !strcmp(s, "ch-")) {
-        select_card(MMCEMAN_CMDS_SET_CHANNEL, s + 2);
-    } else if (!strncmp(s, "game ", 5)) {
-        char *id = s + 5;
-        uint16_t channel = 0;
-        bool valid = optional_channel(id, &channel) && strlen(id) == 4;
-        for (size_t i = 0; valid && i < 4; ++i)
-            valid = (id[i] >= 'A' && id[i] <= 'Z') || (id[i] >= '0' && id[i] <= '9');
-        if (!valid)
-            puts("ERR expected four uppercase letters or digits, optionally channel NUMBER (1-255)");
-        else if (!gc_mmceman_serial_select_game(id, channel))
-            puts("ERR game ID rejected or busy");
-        else
-            puts("OK selection requested");
-    } else if (!strcmp(s, "ls")) {
-        inspect_path("/", true);
-    } else if (!strncmp(s, "ls ", 3)) {
-        inspect_path(s + 3, true);
-    } else if (!strcmp(s, "stat") || !strncmp(s, "stat ", 5)) {
-        inspect_path(s + 4, false);
-#if DEBUG_USB_UART
-    } else if (!strcmp(s, "reset bl") || !strcmp(s, "blr")) {
-        reset_usb_boot(0, 0);
-    } else if (!strcmp(s, "reset dev") || !strcmp(s, "rrr")) {
-        watchdog_reboot(0, 0, 0);
-#endif
-    } else {
-        puts("ERR unknown command; try help");
-    }
+    puts("ERR unknown command; try help");
 }
 
 void serial_input_task(void) {

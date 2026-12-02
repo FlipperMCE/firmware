@@ -104,7 +104,7 @@ bool __time_critical_func(gc_mmceman_block_request_write_sector)(uint32_t sector
     return accepted;
 }
 
-uint8_t *__time_critical_func(gc_mmceman_get_write_block)(void) {
+uint8_t *__time_critical_func(gc_mmceman_block_write_buffer)(void) {
     return sd_write_op.remaining ? sd_write_buffer : NULL;
 }
 

@@ -9,6 +9,9 @@
 #define MMCEMAN_CMDS_SET_GAMENAME 0x9
 #define MMCEMAN_CMDS_SET_ACCESS_MODE 0xA
 
+/* Game name sent by the loader, with terminator */
+#define MMCEMAN_GAME_NAME_SIZE 64
+
 
 #define MMCEMAN_MODE_NUM 0x0
 #define MMCEMAN_MODE_NEXT 0x1
@@ -33,11 +36,13 @@ extern char mmceman_gameid[251];
 
 void gc_mmceman_task(void);
 
-/* Core 0 serial controls use the card manager without writing the EXI mailbox. */
+/* No card or MMCE operation in progress */
 bool gc_mmceman_storage_idle(void);
-bool gc_mmceman_serial_ready(void);
-bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel);
-bool gc_mmceman_serial_select_game(const char *game_id, uint16_t channel);
+/* Core 0 card selection (serial commands), straight through the card manager
+ * instead of the EXI mailbox. Only while ready: storage idle, no button held. */
+bool gc_mmceman_ready(void);
+bool gc_mmceman_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel);
+bool gc_mmceman_select_game(const char *game_id, uint16_t channel);
 
 void gc_mmceman_set_cb(void (*cb)(void));
 

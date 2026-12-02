@@ -513,7 +513,7 @@ static void test_block_reads(void) {
 
 static void test_block_writes(void) {
     assert(!gc_mmceman_block_request_write_sector(70, 2));
-    assert(!gc_mmceman_get_write_block() && !gc_mmceman_block_write_data());
+    assert(!gc_mmceman_block_write_buffer() && !gc_mmceman_block_write_data());
     assert(sector_writes == 0);
 
     console_raw = true;
@@ -521,11 +521,11 @@ static void test_block_writes(void) {
     on_spin = gc_mmceman_block_task;
     assert(gc_mmceman_block_request_write_sector(70, 3));
     assert(!gc_mmceman_block_request_read_sector(8, 1));
-    gc_mmceman_get_write_block()[0] = 70;
+    gc_mmceman_block_write_buffer()[0] = 70;
     assert(gc_mmceman_block_write_data() && !gc_mmceman_block_idle());
-    gc_mmceman_get_write_block()[0] = 71;
+    gc_mmceman_block_write_buffer()[0] = 71;
     assert(!gc_mmceman_block_write_data() && gc_mmceman_block_idle());
-    assert(!gc_mmceman_get_write_block() && sector_writes == 2);
+    assert(!gc_mmceman_block_write_buffer() && sector_writes == 2);
     gc_mmceman_block_task();
     assert(sector_writes == 2);
 
@@ -539,7 +539,7 @@ static void test_block_writes(void) {
 
 static void finish_readonly_transition(void) {
     assert(mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE && mmceman_mode == 0);
-    assert(gc_mmceman_block_idle() && !gc_mmceman_get_write_block() && !block_buffer);
+    assert(gc_mmceman_block_idle() && !gc_mmceman_block_write_buffer() && !block_buffer);
     console_raw = false;
     mmceman_cmd = 0;
 }
@@ -560,7 +560,7 @@ static void test_readonly_cancels_blocks(void) {
     on_spin = deselect_readonly;
     mc_block_set_accessmode();
     assert(!console_raw && mce_interrupt_pending && gc_mmceman_block_idle());
-    assert(!gc_mmceman_get_write_block() && sector_writes == 2);
+    assert(!gc_mmceman_block_write_buffer() && sector_writes == 2);
 }
 
 int main(void) {
