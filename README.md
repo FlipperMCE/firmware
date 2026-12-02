@@ -16,7 +16,7 @@ FlipperMCE is a GameCube *MemoryCard Emulator* that is heavily based on sd2psx b
 - **General:** Game2Folder mapping
 - **General:** Boot splash and card images
 - **General:** USB-CDC command interface
-- **General:** USB microSD mass storage (experimental build option)
+- **General:** USB microSD mass storage
 - **General:** MBR, GPT and superfloppy microSD layouts, FAT32 and exFAT
 
 ## Documentation
@@ -33,7 +33,7 @@ Developer notes: [memory card unlock](doc/Unlock.md), [EXI interrupt timing](doc
 ## Build Options
 
 - `-DDEBUG_USB_UART=ON`: debug output over the USB serial port, and the `reset bl` / `reset dev` commands.
-- `-DFLIPPERMCE_USB_MSC=ON`: [USB mass storage](doc/usb.md#usb-mass-storage) (experimental).
+- `-DFLIPPERMCE_USB_MSC=OFF`: leave out [USB mass storage](doc/usb.md#usb-mass-storage).
 - `-DFLIPPERMCE_OLED_DMA=OFF`: send OLED frames with blocking transfers instead of DMA.
 
 ## Special Thanks to...

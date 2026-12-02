@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
     /* Menus: reached with the real key handling. */
     open_menu();
     shot("menu-main");
-    keys(INPUT_KEY_NEXT, 4);
+    keys(INPUT_KEY_NEXT, 5);
     shot("menu-main-scrolled");
 
     open_menu();
@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
     shot("menu-display-contrast");
 
     open_menu();
-    keys(INPUT_KEY_NEXT, 4);
+    keys(INPUT_KEY_NEXT, 5);
     key(INPUT_KEY_ENTER);
     shot("menu-info");
 

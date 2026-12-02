@@ -6,7 +6,7 @@
 
 - Added SDGecko Mode: FlipperMCE emulates an SD Gecko with the whole microSD, at up to 27 MHz. It is switched in place from the menu, over USB or by the GameCube, and remembered across restarts.
 - Added a USB-CDC command interface for card, channel and game ID selection, status, mode switching, and listing microSD files.
-- Added experimental USB mass storage for accessing the microSD from a computer (build option `FLIPPERMCE_USB_MSC`).
+- Added USB mass storage for accessing the microSD from a computer: **USB Storage** in the menu or `set mode mass`.
 - Added support for GPT and superfloppy microSD layouts.
 - Added display settings for auto off, dimming, contrast, VCOMH and the tap action, and a custom boot splash installed from `splash.bin` on the microSD. **Reset Splash** restores the built-in one.
 - Added the firmware version to the default boot splash, and a `D` for debug builds.
@@ -15,6 +15,7 @@
 ### Fixes
 
 - Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
+- Fixed MMCE block reads by loaders that read the sector right after the read command, such as older gekkoboot builds: the data arrived one byte late and booting from MMCE failed.
 - Fixed the memory card not being detected by games after booting from MMCE: a card switch no longer waits for a pending MMCE interrupt.
 - Fixed games missing from the GameDB: their name is decoded from the loader and shown as transmitted.
 - Fixed a missing game name after setting a game ID.

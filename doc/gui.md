@@ -106,7 +106,7 @@ Hold the right button on **Tap action** to switch between **Chan** (tap to chang
 
 ### USB Storage
 
-Only in builds with USB storage enabled, see [USB mass storage](usb.md#usb-mass-storage).
+Hold right on **USB Storage** to make the microSD available to a computer as a USB drive, see [USB mass storage](usb.md#usb-mass-storage). The GameCube loses the memory card until the drive is ejected.
 
 ### Info
 

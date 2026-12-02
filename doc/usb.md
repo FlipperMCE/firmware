@@ -30,7 +30,7 @@ Debug builds also accept `reset bl` (reboot into the bootloader) and `reset dev`
 
 ## USB Mass Storage
 
-USB mass storage is an experimental build option: build with `-DFLIPPERMCE_USB_MSC=ON`. It adds **USB Storage** to the main menu and the `set mode mass` command. FlipperMCE then disconnects from the GameCube and reconnects to the computer as a USB serial port and a drive with the entire microSD. Entry is refused while the GameCube accesses the microSD or a card operation is active.
+**USB Storage** in the main menu (see [Display and menus](gui.md#usb-storage)) or the `set mode mass` command switch FlipperMCE to USB mass storage: it disconnects from the GameCube and reconnects to the computer as a USB serial port and a drive with the entire microSD. Entry is refused while the GameCube accesses the microSD or a card operation is active.
 
 Eject the drive in the operating system to return to the selected GameCube card. The serial port re-enumerates on each transition. After a cable loss or suspend, reconnect and eject the drive. If the device reports a remount error after the eject, reconnect to the serial port and run `set mode gc` to retry. If the device lost power during a write, check the microSD in a card reader before returning it to the console.
 

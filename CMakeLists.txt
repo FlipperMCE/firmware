@@ -15,7 +15,7 @@ add_compile_options(-Wall -Wextra -Wconversion)
 
 option(FLIPPERMCE_OLED_DMA   "Use DMA transfers for OLED frames" ON)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
-option(FLIPPERMCE_USB_MSC "Enable temporary USB mass storage" OFF)
+option(FLIPPERMCE_USB_MSC "Enable temporary USB mass storage" ON)
 
 # variants
 include(misc/variants.cmake)

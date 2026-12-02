@@ -35,6 +35,7 @@ int input_get_pressed(void) { return key_head == key_tail ? 0 : key_queue[key_he
 void input_flush(void) {}
 void input_flip(void) {}
 void input_update_display(lv_obj_t *line) { lv_obj_add_flag(line, LV_OBJ_FLAG_HIDDEN); }
+void input_wait_button_release(void) {}
 
 /* Settings */
 uint8_t settings_get_gc_cardsize(void) { return sim.cardsize; }
@@ -80,6 +81,10 @@ void sdgecko_get_status(sdgecko_status_t *status) {
 bool sdgecko_mode_is_mc(void) { return !sim.sdgecko_mode; }
 bool sdgecko_mode_request(bool sdgecko) { (void)sdgecko; return true; }
 
+/* USB storage */
+bool usb_mass_request(void) { return true; }
+bool usb_mass_busy(void) { return false; }
+
 /* Names and images */
 void card_config_read_channel_name(const char *folder, const char *base, const char *channel, char *name,
                                    size_t max) {
@@ -94,6 +99,7 @@ uint8_t splash_img[sizeof(default_splash)];
 bool splash_game_image_available;
 bool custom_boot_splash_available; /* screenshots show the default splash */
 void splash_init(void) { memcpy(splash_img, default_splash, sizeof(splash_img)); }
+void splash_load_usb(void) {}
 bool splash_reset_default(void) { return false; }
 void splash_update_current(const char *f, const char *b, int c) { (void)f; (void)b; (void)c; }
 
