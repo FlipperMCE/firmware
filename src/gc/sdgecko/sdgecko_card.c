@@ -69,7 +69,7 @@ static uint reader_sm, cswatch_sm, writer_sm;
 static uint reader_offset, cswatch_offset, writer_offset;
 static uint tx_dma, rx_dma;
 /* absolute writer PCs */
-static uint pc_wrx_r1, pc_wrx, pc_wrx_bit0, pc_stop, pc_byte_start, pc_boundary, pc_tail;
+static uint pc_wrx_r1, pc_wrx, pc_wrx_bit0, pc_stop, pc_byte_start, pc_boundary;
 
 /* Protocol state (Core 1 only) */
 static bool idle;
@@ -192,7 +192,7 @@ static void __time_critical_func(tx_flush)(void) {
     writer_exec(pio_encode_mov_not(pio_x, pio_null));   /* fill 0xFF, not busy */
     const uint pc = writer_pc();
     if (writer_in_receiver(pc) && pc != pc_stop)        /* stop: resumes aligned */
-        writer_exec(pio_encode_jmp(pc_tail));            /* next byte: fill */
+        writer_exec(pio_encode_jmp(pc_byte_start));      /* host idle: new byte */
     writer_exec(pio_encode_mov_not(pio_osr, pio_null));  /* rest of byte: 1s */
     writer_exec(pio_encode_mov_not(pio_pins, pio_null)); /* current bit: 1 */
 
@@ -703,7 +703,6 @@ static void init_hw(void) {
     pc_stop = writer_offset + sdg_writer_offset_stop;
     pc_byte_start = writer_offset + sdg_writer_offset_byte_start;
     pc_boundary = writer_offset + sdg_writer_offset_boundary;
-    pc_tail = writer_offset + sdg_writer_offset_tail;
 
     gpio_set_slew_rate(PIN_GC_DO, GPIO_SLEW_RATE_FAST);
     gpio_set_drive_strength(PIN_GC_DO, GPIO_DRIVE_STRENGTH_12MA);

@@ -35,12 +35,18 @@ public idle:
 ; and SP2 libogc2 and Swiss (sd-v2) read responses, tokens and data with CS
 ; high (EXI_SelectSD) so that they can use EXI DMA.
 ;
-; Byte loop: MSB first, the next bit is driven right after each rising edge.
+; Byte loop: MSB first. Every bit, including the next byte's bit 7, is driven
+; by the instruction right after its rising edge: at 27 MHz the host samples
+; the following rising edge only ~9 PIO cycles later, and one extra
+; instruction before bit 7 (pull after the 8th edge) already corrupted it now
+; and then on real hardware. The next byte is therefore pulled while the clock
+; is low after bit 0 (one byte look-ahead).
 ; X holds the fill byte: with an empty TX FIFO "pull noblock" loads X, so the
 ; bus idles at 0xFF (X = ~0) or reads busy (X = 0) without CPU involvement.
-; Each byte is pulled after the 8th rising edge of the previous byte (one byte
-; look-ahead). Between bytes the machine always stalls at "boundary" (and only
-; there), which lets Core 1 detect a lost alignment.
+; Between bytes the machine stalls at "boundary", which lets Core 1 detect a
+; lost alignment. The same instruction also waits for edges 2..7, so a host
+; that stops the clock mid-byte while CLK is low is not detected (EXI always
+; clocks whole bytes).
 ;
 ; Write receiver (CMD24/CMD25), entered by Core 1 with exec'd instructions:
 ;  wrx_r1:    OSR = R1 with its bit 7 already on the pin, Y = 6, X = bits to
@@ -94,15 +100,14 @@ public byte_start:
     set y, 6
     wait 0 gpio PIN_GC_CLK
 public boundary:
-    wait 1 gpio PIN_GC_CLK      ; 1st rising edge: host sampled bit 7
-bit_loop:
-    out pins, 1
+bit_edge:
+    wait 1 gpio PIN_GC_CLK      ; 1st..7th rising edge (1st: host sampled bit 7)
+    out pins, 1                 ; bits 6..0
     wait 0 gpio PIN_GC_CLK
-    wait 1 gpio PIN_GC_CLK      ; 2nd..8th rising edge
-    jmp y-- bit_loop
-public tail:
-    pull noblock                ; next byte, or the fill from X
-    out pins, 1                 ; its bit 7
+    jmp y-- bit_edge
+    pull noblock                ; bit 0 is out: next byte, or the fill from X
+    wait 1 gpio PIN_GC_CLK      ; 8th rising edge
+    out pins, 1                 ; next byte's bit 7
 .wrap
 
 % c-sdk {
