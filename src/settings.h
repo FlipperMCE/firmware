@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "device_mode.h"
+
 void settings_load_sd(void);
 void settings_init(void);
 
@@ -35,8 +37,9 @@ uint8_t settings_get_display_contrast(void);
 uint8_t settings_get_display_vcomh(void);
 bool    settings_get_display_flipped(void);
 bool settings_get_tap_switches_card(void);
-bool settings_get_sdgecko_mode(void);
-void settings_set_sdgecko_mode(bool enabled);
+/* Mode to start in: memory card, SDGecko Mode or USB Gecko Mode */
+device_mode_t settings_get_start_mode(void);
+void settings_set_start_mode(device_mode_t mode);
 void settings_set_display_timeout(uint8_t display_timeout);
 void settings_set_display_dim_timeout(uint8_t display_dim_timeout);
 void settings_set_display_contrast(uint8_t display_contrast);

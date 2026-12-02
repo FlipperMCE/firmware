@@ -103,6 +103,12 @@ int main(int argc, char **argv) {
     shot("menu-sdgecko-confirm");
 
     open_menu();
+    key(INPUT_KEY_ENTER); /* the mode page keeps its focus on SD Gecko */
+    key(INPUT_KEY_NEXT);
+    key(INPUT_KEY_ENTER);
+    shot("menu-usbgecko-confirm");
+
+    open_menu();
     keys(INPUT_KEY_NEXT, 2);
     key(INPUT_KEY_ENTER);
     shot("menu-card-settings");
@@ -129,12 +135,12 @@ int main(int argc, char **argv) {
     shot("sd-mode");
 
     /* Switching to SDGecko Mode */
-    gui_sdgecko_switching();
+    gui_mode_switching();
     step(100);
     shot("mode-switch");
 
-    sim.sdgecko_mode = true;
-    gui_sdgecko_activate();
+    sim.mode = DEVICE_MODE_SDGECKO;
+    gui_mode_activate();
     step(300);
     shot("sdgecko-idle");
     sim.sd_read = 2048u * 734u + 900u;
@@ -144,5 +150,16 @@ int main(int argc, char **argv) {
     sim.sd_write_errors = 3;
     step(600);
     shot("sdgecko-errors");
+
+    /* USB Gecko Mode */
+    sim.mode = DEVICE_MODE_USBGECKO;
+    gui_mode_activate();
+    step(300);
+    shot("usbgecko-idle");
+    sim.gecko_port_open = true;
+    sim.gecko_from_gc = 48u * 1024u + 512u;
+    sim.gecko_to_gc = 1024u * 1024u * 3u + 300u * 1024u;
+    step(300);
+    shot("usbgecko-active");
     return 0;
 }

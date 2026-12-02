@@ -10,8 +10,11 @@ typedef struct {
     const char *folder;    /* card folder, e.g. "Card1" or a game ID folder */
     const char *title;     /* channel / game name shown on the main screen */
     uint32_t sd_sectors, sd_read, sd_written, sd_write_errors; /* SD Gecko status */
+    uint32_t gecko_from_gc, gecko_to_gc;                       /* USB Gecko status */
+    bool gecko_port_open;
+    int mode;              /* device_mode_t */
     uint8_t cardsize, contrast, display_timeout, dim_timeout;
-    bool tap_switches_card, flipped, card_restore, game_id, encoding, sdgecko_mode;
+    bool tap_switches_card, flipped, card_restore, game_id, encoding;
 } sim_state_t;
 
 extern sim_state_t sim;

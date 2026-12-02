@@ -1,6 +1,7 @@
 #include "device_mode.h"
 #include "gc.h"
 #include "usb_mass.h"
+#include "usb_session.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -13,8 +14,8 @@ static bool console_busy, release_fails, remount_ok = true, begin_ok = true;
 static unsigned release_busy, card_opens, settings_loads, denials, mount_errors;
 
 bool gc_mmceman_storage_idle(void) { return !console_busy; }
-bool sdgecko_mode_enter(void) { return true; }
-bool sdgecko_mode_leave(void) { return false; }
+bool gecko_mode_enter(device_mode_t target) { (void)target; return true; }
+bool gecko_mode_leave(void) { return false; }
 
 gc_handoff_t gc_release(void) {
     assert(worker_running && mounted && card_open && !usb_raw);
@@ -43,8 +44,8 @@ void gc_resume(void) {
 
 uint32_t sd_sector_count(void) { return mounted ? 16 : 0; }
 void serial_input_reset(void) {}
-void usb_session_set_mass(bool mass) {
-    assert(mass == usb_raw);
+void usb_session_set_profile(usb_profile_t profile) {
+    assert((profile == USB_PROFILE_STORAGE) == usb_raw);
     attached = true;
 }
 void usb_session_disconnect(void) { assert(!usb_raw); attached = false; }

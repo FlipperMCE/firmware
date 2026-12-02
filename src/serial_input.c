@@ -17,7 +17,8 @@
 #include "mmceman/gc_mmceman.h"
 #include "sd.h"
 #include "sdgecko/sdgecko.h"
-#include "sdgecko_mode.h"
+#include "gecko_mode.h"
+#include "usbgecko/usbgecko.h"
 #include "version/version.h"
 
 #define LINE_SIZE 96
@@ -146,6 +147,10 @@ static void cmd_help(char *arg) {
         case DEVICE_MODE_SDGECKO:
             puts("SDGecko Mode: help | version | status | set mode gc (back to memory card mode)");
             break;
+        case DEVICE_MODE_USBGECKO:
+            puts("USB Gecko Mode: help | version | status | set mode gc (back to memory card mode)");
+            puts("The GameCube's data is on the second serial port");
+            break;
         case DEVICE_MODE_USB_STORAGE:
             puts("help | version | set mode gc (retry failed remount)");
             return;
@@ -155,6 +160,7 @@ static void cmd_help(char *arg) {
             puts("card next|prev|NUMBER | channel next|prev|NUMBER | game ID");
             puts("set card NUMBER [channel NUMBER] | set game ID [channel NUMBER]");
             puts("set mode sdgecko: emulate an SD Gecko with the raw microSD");
+            puts("set mode usbgecko: emulate a USB Gecko on a second serial port");
             break;
     }
 #if DEBUG_USB_UART
@@ -169,15 +175,20 @@ static void cmd_version(char *arg) {
 
 static void cmd_status(char *arg) {
     (void)arg;
-    if (device_mode_get() == DEVICE_MODE_SDGECKO) {
+    const device_mode_t mode = device_mode_get();
+    if ((mode == DEVICE_MODE_SDGECKO || mode == DEVICE_MODE_USBGECKO) && !gecko_mode_running()) {
+        puts(mode == DEVICE_MODE_SDGECKO ? "mode=sdgecko switching" : "mode=usbgecko switching");
+    } else if (mode == DEVICE_MODE_USBGECKO) {
+        usbgecko_status_t st;
+        usbgecko_get_status(&st);
+        printf("mode=usbgecko from_gc=%lu to_gc=%lu\n",
+               (unsigned long)st.bytes_from_gc, (unsigned long)st.bytes_to_gc);
+    } else if (mode == DEVICE_MODE_SDGECKO) {
         sdgecko_status_t st;
         sdgecko_get_status(&st);
-        if (!sdgecko_mode_running())
-            puts("mode=sdgecko switching");
-        else
-            printf("mode=sdgecko sectors=%lu read=%lu written=%lu write_errors=%lu\n",
-                   (unsigned long)st.sectors, (unsigned long)st.blocks_read,
-                   (unsigned long)st.blocks_written, (unsigned long)st.write_errors);
+        printf("mode=sdgecko sectors=%lu read=%lu written=%lu write_errors=%lu\n",
+               (unsigned long)st.sectors, (unsigned long)st.blocks_read,
+               (unsigned long)st.blocks_written, (unsigned long)st.write_errors);
     } else if (!gc_mmceman_ready()) {
         puts("ERR busy or unavailable");
     } else {
@@ -192,6 +203,7 @@ static void cmd_mode_gc(char *arg) {
             puts("ERR already in memory card mode");
             break;
         case DEVICE_MODE_SDGECKO:
+        case DEVICE_MODE_USBGECKO:
             puts(device_mode_request(DEVICE_MODE_MC) ? "OK switching to memory card mode" : "ERR busy switching");
             break;
         case DEVICE_MODE_USB_STORAGE:
@@ -208,6 +220,11 @@ static void cmd_mode_mass(char *arg) {
 static void cmd_mode_sdgecko(char *arg) {
     (void)arg;
     puts(device_mode_request(DEVICE_MODE_SDGECKO) ? "OK switching to SDGecko Mode" : "ERR card busy");
+}
+
+static void cmd_mode_usbgecko(char *arg) {
+    (void)arg;
+    puts(device_mode_request(DEVICE_MODE_USBGECKO) ? "OK switching to USB Gecko Mode" : "ERR card busy");
 }
 
 static void cmd_card(char *arg) {
@@ -254,8 +271,10 @@ static void cmd_reset_dev(char *arg) {
 /* Modes a command is available in */
 #define IN_MC      (1u << DEVICE_MODE_MC)
 #define IN_SDGECKO (1u << DEVICE_MODE_SDGECKO)
+#define IN_USBGECKO (1u << DEVICE_MODE_USBGECKO)
 #define IN_USB     (1u << DEVICE_MODE_USB_STORAGE)
-#define IN_ALL     (IN_MC | IN_SDGECKO | IN_USB)
+#define IN_GECKO   (IN_SDGECKO | IN_USBGECKO)
+#define IN_ALL     (IN_MC | IN_GECKO | IN_USB)
 
 /* A name ending in a space takes an argument; the others must match exactly
  * and get an empty one. */
@@ -266,10 +285,11 @@ static const struct {
 } commands[] = {
     {"help",             IN_ALL,             cmd_help},
     {"version",          IN_ALL,             cmd_version},
-    {"status",           IN_MC | IN_SDGECKO, cmd_status},
+    {"status",           IN_MC | IN_GECKO,   cmd_status},
     {"set mode gc",      IN_ALL,             cmd_mode_gc},
     {"set mode mass",    IN_MC,              cmd_mode_mass},
     {"set mode sdgecko", IN_MC,              cmd_mode_sdgecko},
+    {"set mode usbgecko", IN_MC,             cmd_mode_usbgecko},
     {"card ",            IN_MC,              cmd_card},
     {"channel ",         IN_MC,              cmd_channel},
     {"game ",            IN_MC,              cmd_game},
@@ -288,7 +308,7 @@ static const struct {
     const char *alias, *command;
 } aliases[] = {
     {"c+", "card next"}, {"c-", "card prev"}, {"ch+", "channel next"}, {"ch-", "channel prev"},
-    {"sdg", "set mode sdgecko"}, {"blr", "reset bl"}, {"rrr", "reset dev"},
+    {"sdg", "set mode sdgecko"}, {"ugk", "set mode usbgecko"}, {"blr", "reset bl"}, {"rrr", "reset dev"},
     {"set card ", "card "}, {"set channel ", "channel "}, {"set game ", "game "},
 };
 
@@ -319,8 +339,9 @@ static void command(char *s) {
         if (takes_arg ? strncmp(s, commands[i].name, len) : strcmp(s, commands[i].name))
             continue;
         if (!(commands[i].modes & (1u << mode)))
-            puts(mode == DEVICE_MODE_SDGECKO ? "ERR not available in SDGecko Mode; try help"
-                                             : "ERR USB storage owns the card or is switching modes");
+            puts(mode == DEVICE_MODE_SDGECKO    ? "ERR not available in SDGecko Mode; try help"
+                 : mode == DEVICE_MODE_USBGECKO ? "ERR not available in USB Gecko Mode; try help"
+                                                : "ERR USB storage owns the card or is switching modes");
         else
             commands[i].run(s + len); /* the argument, or the empty end */
         return;

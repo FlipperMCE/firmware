@@ -8,6 +8,8 @@ add_library(flippermce_gui STATIC
     ui_theme_mono.c)
 
 target_include_directories(flippermce_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# USB Gecko port state for its screen
+target_include_directories(flippermce_gui PRIVATE ${CMAKE_SOURCE_DIR}/src/usb)
 target_link_libraries(flippermce_gui
     PUBLIC
         lvgl::lvgl

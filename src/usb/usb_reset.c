@@ -70,7 +70,7 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
 }
 
 void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *coding) {
-    (void)itf;
-    if (coding->bit_rate == 1200)
+    /* Only on the command port: USB Gecko tools may pick any rate */
+    if (itf == 0 && coding->bit_rate == 1200)
         rom_reset_usb_boot_extra(-1, 0, false);
 }

@@ -10,7 +10,7 @@
  *
  * This is the card layer. Switching between memory card mode and SDGecko
  * Mode (settings, filesystem, memory card hand-over, GUI) is done by
- * sdgecko_mode.h.
+ * gecko_mode.h.
  */
 
 /*

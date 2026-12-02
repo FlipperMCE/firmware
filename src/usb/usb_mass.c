@@ -44,7 +44,7 @@ static void remount_card(void) {
     usb_session_disconnect();
     serial_input_reset();
     bool mounted = gc_reclaim();
-    usb_session_set_mass(false);
+    usb_session_set_profile(USB_PROFILE_SERIAL);
     if (mounted) {
         /* Keep the current card and channel even when Card Restore is off. */
         gui_usb_storage_leave();
@@ -63,7 +63,7 @@ static void start_export(void) {
     }
     gui_usb_storage_activate();
     serial_input_reset();
-    usb_session_set_mass(true);
+    usb_session_set_profile(USB_PROFILE_STORAGE);
     state = USB_STORAGE;
 }
 

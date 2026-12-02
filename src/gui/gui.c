@@ -36,7 +36,9 @@
 #include "version/version.h"
 #include "sdgecko/sdgecko.h"
 #include "device_mode.h"
-#include "sdgecko_mode.h"
+#include "gecko_mode.h"
+#include "usb_gecko.h"
+#include "usbgecko/usbgecko.h"
 
 #if LOG_LEVEL_GUI == 0
     #define log(x...)
@@ -56,6 +58,8 @@ static lv_obj_t *splash_version;
 static lv_obj_t *scr_mode_switch, *mode_switch_text;
 static lv_obj_t *scr_sdgecko, *sdgecko_size_lbl, *sdgecko_read_lbl, *sdgecko_write_lbl, *sdgecko_err_lbl;
 static lv_obj_t *sdgecko_read_indicator, *sdgecko_write_indicator;
+static lv_obj_t *scr_usbgecko, *usbgecko_port_lbl, *usbgecko_out_lbl, *usbgecko_in_lbl;
+static lv_obj_t *usbgecko_out_indicator, *usbgecko_in_indicator;
 static lv_obj_t *main_capacity, *main_encoding;
 static lv_style_t style_inv, src_main_label_style;
 static lv_anim_t src_main_animation_template;
@@ -70,8 +74,9 @@ static enum {
     UI_STATE_SWITCHING,
     UI_STATE_GAME_IMG,
     UI_STATE_SD_MODE,
-    UI_STATE_MODE_SWITCH, /* memory card <-> SDGecko Mode */
+    UI_STATE_MODE_SWITCH, /* memory card <-> SDGecko / USB Gecko Mode */
     UI_STATE_SDGECKO,
+    UI_STATE_USBGECKO,
     UI_STATE_USB_STORAGE,
     UI_STATE_USB_ERROR,
 } ui_state;
@@ -306,9 +311,12 @@ static lv_obj_t *ui_label_create_at(lv_obj_t *parent, int x, int y, const char *
 
 /* Screen to return to from the menu and the splash */
 static int home_state(void) {
-    if (device_mode_get() != DEVICE_MODE_SDGECKO)
+    const device_mode_t mode = device_mode_get();
+    if (mode != DEVICE_MODE_SDGECKO && mode != DEVICE_MODE_USBGECKO)
         return UI_STATE_MAIN;
-    return sdgecko_mode_running() ? UI_STATE_SDGECKO : UI_STATE_MODE_SWITCH;
+    if (!gecko_mode_running())
+        return UI_STATE_MODE_SWITCH;
+    return mode == DEVICE_MODE_SDGECKO ? UI_STATE_SDGECKO : UI_STATE_USBGECKO;
 }
 
 /* Game ID cards live in DL-DOL-<id>-<region>: show <id>-<region>. */
@@ -666,7 +674,8 @@ static void create_mode_switch_screen(void) {
     lv_obj_set_style_text_align(mode_switch_text, LV_TEXT_ALIGN_CENTER, 0);
 }
 
-static void evt_scr_sdgecko(lv_event_t *event) {
+/* SD Gecko and USB Gecko screens: the menu button opens the menu */
+static void evt_scr_gecko(lv_event_t *event) {
     if (event->code == LV_EVENT_KEY) {
         if (lv_indev_get_key(lv_indev_get_act()) == INPUT_KEY_MENU) {
             lv_scr_load(scr_menu);
@@ -701,7 +710,7 @@ static void ui_set_visible(lv_obj_t *obj, bool visible) {
 /* Same layout as the main screen: header, two panels, a text line, hints. */
 static void create_sdgecko_screen(void) {
     scr_sdgecko = ui_scr_create();
-    lv_obj_add_event_cb(scr_sdgecko, evt_scr_sdgecko, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(scr_sdgecko, evt_scr_gecko, LV_EVENT_ALL, NULL);
     ui_header(scr_sdgecko, &sdgecko_size_lbl, NULL);
 
     lv_obj_t *read = ui_panel(scr_sdgecko, 1, MAIN_HEADER_HEIGHT, 62, 28);
@@ -717,6 +726,25 @@ static void create_sdgecko_screen(void) {
     lv_label_set_long_mode(sdgecko_err_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_width(sdgecko_err_lbl, DISPLAY_WIDTH - 4);
     ui_label_create_at(scr_sdgecko, 48, 54, "Menu");
+}
+
+/* The same layout for USB Gecko Mode: bytes each way */
+static void create_usbgecko_screen(void) {
+    scr_usbgecko = ui_scr_create();
+    lv_obj_add_event_cb(scr_usbgecko, evt_scr_gecko, LV_EVENT_ALL, NULL);
+    ui_header(scr_usbgecko, &usbgecko_port_lbl, NULL);
+
+    lv_obj_t *out = ui_panel(scr_usbgecko, 1, MAIN_HEADER_HEIGHT, 62, 28);
+    lv_obj_t *in = ui_panel(scr_usbgecko, 65, MAIN_HEADER_HEIGHT, 62, 28);
+    ui_panel_label(out, 3, "To PC");
+    ui_panel_label(in, 3, "To GC");
+    usbgecko_out_lbl = ui_panel_label(out, 14, "");
+    usbgecko_in_lbl = ui_panel_label(in, 14, "");
+    usbgecko_out_indicator = ui_indicator(scr_usbgecko, 56, 18);
+    usbgecko_in_indicator = ui_indicator(scr_usbgecko, 120, 18);
+
+    ui_label_create_at(scr_usbgecko, 2, 44, "USB Gecko Mode");
+    ui_label_create_at(scr_usbgecko, 48, 54, "Menu");
 }
 
 /* 512-byte sectors as MB, or GB from 1000 MB on */
@@ -761,6 +789,45 @@ static void update_sdgecko_screen(bool force) {
     shown = st;
 }
 
+/* Bytes as B, KB or MB */
+static void ui_label_set_bytes(lv_obj_t *label, uint32_t bytes) {
+    if (bytes >= 1024u * 1024u)
+        lv_label_set_text_fmt(label, "%lu.%luMB", (unsigned long)(bytes >> 20),
+                              (unsigned long)((bytes & 0xFFFFFu) * 10u >> 20));
+    else if (bytes >= 1024u)
+        lv_label_set_text_fmt(label, "%luKB", (unsigned long)(bytes >> 10));
+    else
+        lv_label_set_text_fmt(label, "%luB", (unsigned long)bytes);
+}
+
+static void update_usbgecko_screen(bool force) {
+    static uint64_t last_update;
+    static usbgecko_status_t shown;
+    static bool shown_connected;
+    const uint64_t now = time_us_64();
+    if (!force && now - last_update < 250 * 1000)
+        return;
+    last_update = now;
+
+    usbgecko_status_t st;
+    usbgecko_get_status(&st);
+    const bool connected = usb_gecko_connected();
+    const bool out = st.bytes_from_gc != shown.bytes_from_gc;
+    const bool in = st.bytes_to_gc != shown.bytes_to_gc;
+    ui_set_visible(usbgecko_out_indicator, out && !force);
+    ui_set_visible(usbgecko_in_indicator, in && !force);
+    if (!force && !out && !in && connected == shown_connected)
+        return;
+    if (!force)
+        oled_update_last_action_time();
+
+    lv_label_set_text_static(usbgecko_port_lbl, connected ? "Port open" : "Port closed");
+    ui_label_set_bytes(usbgecko_out_lbl, st.bytes_from_gc);
+    ui_label_set_bytes(usbgecko_in_lbl, st.bytes_to_gc);
+    shown = st;
+    shown_connected = connected;
+}
+
 static void create_ui(void) {
     lv_style_init(&style_inv);
     lv_style_set_bg_opa(&style_inv, LV_OPA_COVER);
@@ -781,6 +848,7 @@ static void create_ui(void) {
     create_sd_mode();
     create_mode_switch_screen();
     create_sdgecko_screen();
+    create_usbgecko_screen();
 
     /* start at the splash screen */
     ui_goto_screen(scr_splash);
@@ -865,7 +933,7 @@ static void show(int state) {
 }
 
 void gui_do_gc_card_switch(void) {
-    gui_menu_set_sdgecko(false); /* also when back from SDGecko Mode */
+    gui_menu_set_mode(DEVICE_MODE_MC); /* also when back from a gecko mode */
     card_loading = true;
     current_progress = 0;
     displayed_progress = -1;
@@ -883,29 +951,33 @@ void gui_activate_sd_mode(void) {
     ui_state = UI_STATE_SD_MODE;
 }
 
-void gui_sdgecko_switching(void) {
+void gui_mode_switching(void) {
     lv_label_set_text(mode_switch_text, "Please wait");
     oled_update_last_action_time();
     show(UI_STATE_MODE_SWITCH);
 }
 
-void gui_sdgecko_error(const char *text) {
+void gui_mode_error(const char *text) {
     lv_label_set_text(mode_switch_text, text);
     oled_update_last_action_time();
 }
 
-void gui_sdgecko_refused(void) {
-    gui_menu_set_sdgecko(false);
+void gui_mode_refused(void) {
+    gui_menu_set_mode(DEVICE_MODE_MC);
     gui_request_refresh();
     show(UI_STATE_MAIN);
 }
 
-void gui_sdgecko_activate(void) {
+void gui_mode_activate(void) {
+    const device_mode_t mode = device_mode_get();
     input_flush();
-    gui_menu_set_sdgecko(true);
-    update_sdgecko_screen(true);
+    gui_menu_set_mode(mode);
+    if (mode == DEVICE_MODE_USBGECKO)
+        update_usbgecko_screen(true);
+    else
+        update_sdgecko_screen(true);
     oled_update_last_action_time();
-    show(UI_STATE_SDGECKO);
+    show(home_state());
 }
 
 void gui_usb_storage_activate(void) {
@@ -976,6 +1048,9 @@ static void gui_update_state() {
                 break;
             case UI_STATE_SDGECKO:
                 ui_goto_screen(scr_sdgecko);
+                break;
+            case UI_STATE_USBGECKO:
+                ui_goto_screen(scr_usbgecko);
                 break;
             default:
                 break;
@@ -1069,6 +1144,8 @@ void gui_task(void) {
         oled_update_last_action_time();
     } else if (UI_STATE_SDGECKO == ui_state) {
         update_sdgecko_screen(false);
+    } else if (UI_STATE_USBGECKO == ui_state) {
+        update_usbgecko_screen(false);
     } else if (UI_STATE_MODE_SWITCH == ui_state) {
         oled_update_last_action_time();
     }

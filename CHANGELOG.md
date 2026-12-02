@@ -5,6 +5,7 @@
 ### Features
 
 - Added SDGecko Mode: FlipperMCE emulates an SD Gecko with the whole microSD, at up to 27 MHz. It is switched in place from the menu, over USB or by the GameCube, and remembered across restarts.
+- Added USB Gecko Mode: FlipperMCE emulates a USB Gecko and carries its data over a second USB serial port, for console output and DOL uploads. It is switched like SDGecko Mode.
 - Added a USB-CDC command interface for card, channel and game ID selection, status, mode switching, and listing microSD files.
 - Added USB mass storage for accessing the microSD from a computer: **USB Storage** in the menu or `set mode mass`.
 - Added support for GPT and superfloppy microSD layouts.

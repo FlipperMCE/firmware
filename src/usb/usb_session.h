@@ -5,6 +5,15 @@
 /* All session calls and CDC stdio access must run on core 0. */
 void usb_session_init(void);
 void usb_session_task(void);
-void usb_session_set_mass(bool mass);
+
+/* What the device offers besides the serial port and picotool's reset
+ * interface. Changing it re-enumerates the device. */
+typedef enum {
+    USB_PROFILE_SERIAL,
+    USB_PROFILE_STORAGE,   /* USB mass storage */
+    USB_PROFILE_GECKO,     /* a second serial port for USB Gecko Mode */
+} usb_profile_t;
+
+void usb_session_set_profile(usb_profile_t profile);
+usb_profile_t usb_session_profile(void);
 void usb_session_disconnect(void);
-bool usb_session_is_mass(void);

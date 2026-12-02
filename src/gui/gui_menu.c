@@ -329,7 +329,7 @@ static void evt_usb_storage(lv_event_t *event) {
 }
 
 static void evt_switch_mode(lv_event_t *event) {
-    const device_mode_t target = (intptr_t)event->user_data ? DEVICE_MODE_SDGECKO : DEVICE_MODE_MC;
+    const device_mode_t target = (device_mode_t)(intptr_t)event->user_data;
     ui_menu_set_page(menu, NULL);
     ui_menu_set_page(menu, main_page);
     if (target != device_mode_get() && !device_mode_request(target))
@@ -350,11 +350,38 @@ static void set_row_visible(lv_obj_t *row, bool visible) {
     }
 }
 
-void gui_menu_set_sdgecko(bool sdgecko) {
-    lv_label_set_text(mode_lbl, sdgecko ? "Gecko" : "Card");
-    set_row_visible(tap_row, !sdgecko);
-    set_row_visible(card_settings_row, !sdgecko);
-    set_row_visible(usb_storage_row, !sdgecko);
+static const char *mode_name(device_mode_t mode) {
+    switch (mode) {
+        case DEVICE_MODE_SDGECKO: return "SD Gecko";
+        case DEVICE_MODE_USBGECKO: return "USB Gecko";
+        default: return "Card";
+    }
+}
+
+void gui_menu_set_mode(device_mode_t mode) {
+    const bool card = mode != DEVICE_MODE_SDGECKO && mode != DEVICE_MODE_USBGECKO;
+    lv_label_set_text(mode_lbl, mode_name(mode));
+    set_row_visible(tap_row, card);
+    set_row_visible(card_settings_row, card);
+    set_row_visible(usb_storage_row, card);
+}
+
+/* Confirmation before a gecko mode stops the card emulation */
+static lv_obj_t *create_mode_warning(const char *title, const char *const *lines, unsigned count,
+                                     device_mode_t target) {
+    lv_obj_t *page = ui_menu_subpage_create(menu, title);
+    lv_obj_t *cont;
+    for (unsigned i = 0; i < count; ++i) {
+        cont = ui_menu_cont_create(page);
+        ui_label_create(cont, lines[i]);
+    }
+    cont = ui_menu_cont_create_nav(page);
+    ui_label_create_grow(cont, "Switch");
+    lv_obj_add_event_cb(cont, evt_switch_mode, LV_EVENT_CLICKED, (void *)(intptr_t)target);
+    cont = ui_menu_cont_create_nav(page);
+    ui_label_create_grow(cont, "Back");
+    lv_obj_add_event_cb(cont, evt_go_back, LV_EVENT_CLICKED, NULL);
+    return page;
 }
 
 static void evt_set_display_dim(lv_event_t *event) {
@@ -601,29 +628,24 @@ void gui_menu_create(lv_obj_t *screen) {
         create_info_row(info_page, "SD Date", text);
     }
 
-    /* Mode: memory card or SD Gecko */
-    lv_obj_t *sdgecko_warn_page = ui_menu_subpage_create(menu, "SD Gecko?");
-    {
-        static const char *const lines[] = {"Raw microSD for", "the GameCube.", "Card emulation", "stops."};
-        for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
-            cont = ui_menu_cont_create(sdgecko_warn_page);
-            ui_label_create(cont, lines[i]);
-        }
-        cont = ui_menu_cont_create_nav(sdgecko_warn_page);
-        ui_label_create_grow(cont, "Switch");
-        lv_obj_add_event_cb(cont, evt_switch_mode, LV_EVENT_CLICKED, (void *)(intptr_t)1);
-        cont = ui_menu_cont_create_nav(sdgecko_warn_page);
-        ui_label_create_grow(cont, "Back");
-        lv_obj_add_event_cb(cont, evt_go_back, LV_EVENT_CLICKED, NULL);
-    }
+    /* Mode: memory card, SD Gecko or USB Gecko */
+    static const char *const sdgecko_lines[] = {"Raw microSD for", "the GameCube.", "Card emulation", "stops."};
+    static const char *const usbgecko_lines[] = {"GameCube data", "over USB.", "Card emulation", "stops."};
+    lv_obj_t *sdgecko_warn_page = create_mode_warning("SD Gecko?", sdgecko_lines, ARRAY_SIZE(sdgecko_lines),
+                                                      DEVICE_MODE_SDGECKO);
+    lv_obj_t *usbgecko_warn_page = create_mode_warning("USB Gecko?", usbgecko_lines, ARRAY_SIZE(usbgecko_lines),
+                                                       DEVICE_MODE_USBGECKO);
     lv_obj_t *mode_page = ui_menu_subpage_create(menu, "Mode");
     {
         cont = ui_menu_cont_create_nav(mode_page);
         ui_label_create_grow(cont, "Memory Card");
-        lv_obj_add_event_cb(cont, evt_switch_mode, LV_EVENT_CLICKED, (void *)(intptr_t)0);
+        lv_obj_add_event_cb(cont, evt_switch_mode, LV_EVENT_CLICKED, (void *)(intptr_t)DEVICE_MODE_MC);
         cont = ui_menu_cont_create_nav(mode_page);
         ui_label_create_grow(cont, "SD Gecko");
         ui_menu_set_load_page_event(menu, cont, sdgecko_warn_page);
+        cont = ui_menu_cont_create_nav(mode_page);
+        ui_label_create_grow(cont, "USB Gecko");
+        ui_menu_set_load_page_event(menu, cont, usbgecko_warn_page);
     }
 
     /* Main menu */
@@ -631,7 +653,7 @@ void gui_menu_create(lv_obj_t *screen) {
     {
         cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Mode");
-        mode_lbl = ui_label_create(cont, settings_get_sdgecko_mode() ? "Gecko" : "Card");
+        mode_lbl = ui_label_create(cont, mode_name(settings_get_start_mode()));
         ui_menu_set_load_page_event(menu, cont, mode_page);
 
         tap_row = cont = ui_menu_cont_create_nav(main_page);

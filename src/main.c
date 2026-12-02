@@ -19,7 +19,7 @@
 #include "gc.h"
 #include "gui.h"
 #include "oled.h"
-#include "sdgecko_mode.h"
+#include "gecko_mode.h"
 
 #include "game_db/game_db.h"
 #include "usb_mass.h"
@@ -89,13 +89,13 @@ int main() {
 #endif
 
     gc_init();
-    sdgecko_mode_boot();
+    gecko_mode_boot();
     while (1) {
         debug_task();
         usb_session_task();
         usb_mass_task();
         gc_task();
-        sdgecko_mode_task();
+        gecko_mode_task();
         gui_task();
         input_task();
         oled_task();

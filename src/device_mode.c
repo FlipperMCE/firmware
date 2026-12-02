@@ -1,7 +1,7 @@
 #include "device_mode.h"
 
 #include "mmceman/gc_mmceman.h"
-#include "sdgecko_mode.h"
+#include "gecko_mode.h"
 #include "usb_mass.h"
 
 static device_mode_t mode = DEVICE_MODE_MC;
@@ -13,7 +13,8 @@ device_mode_t device_mode_get(void) {
 static bool leave(void) {
     switch (mode) {
         case DEVICE_MODE_SDGECKO:
-            return sdgecko_mode_leave();
+        case DEVICE_MODE_USBGECKO:
+            return gecko_mode_leave();
         case DEVICE_MODE_USB_STORAGE:
             return usb_mass_retry_mount();
         default:
@@ -24,7 +25,8 @@ static bool leave(void) {
 static bool enter(device_mode_t target) {
     switch (target) {
         case DEVICE_MODE_SDGECKO:
-            return sdgecko_mode_enter();
+        case DEVICE_MODE_USBGECKO:
+            return gecko_mode_enter(target);
         case DEVICE_MODE_USB_STORAGE:
             return usb_mass_enter();
         default:

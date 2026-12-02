@@ -24,7 +24,8 @@ static void sd_close(int fd) { (void)fd; }
 static device_mode_t mode = DEVICE_MODE_MC, requested = DEVICE_MODE_MC;
 device_mode_t device_mode_get(void) { return mode; }
 bool device_mode_request(device_mode_t target) { requested = target; return true; }
-bool sdgecko_mode_running(void) { return true; }
+bool gecko_mode_running(void) { return true; }
+void usbgecko_get_status(usbgecko_status_t *status) { *status = (usbgecko_status_t){0}; }
 void sdgecko_get_status(sdgecko_status_t *status) { *status = (sdgecko_status_t){0}; }
 bool gc_mmceman_ready(void) { return ready; }
 bool gc_mmceman_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
@@ -65,6 +66,15 @@ int main(void) {
     assert(requested == DEVICE_MODE_SDGECKO);
     mode = DEVICE_MODE_SDGECKO;
     run("set card 5\nset mode gc\n");
+    assert(calls == 6 && requested == DEVICE_MODE_MC);
+
+    /* USB Gecko Mode likewise, also by its short name */
+    mode = DEVICE_MODE_MC;
+    run("ugk\n");
+    assert(requested == DEVICE_MODE_USBGECKO);
+    mode = DEVICE_MODE_USBGECKO;
+    requested = DEVICE_MODE_USBGECKO;
+    run("card next\nstatus\nset mode gc\n");
     assert(calls == 6 && requested == DEVICE_MODE_MC);
     puts("CDC command tests passed");
     return 0;

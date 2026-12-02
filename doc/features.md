@@ -35,6 +35,14 @@ In SDGecko Mode, FlipperMCE emulates an SD Gecko: the GameCube gets plain SD car
 
 Switch modes in the menu under **Mode** (see [Display and menus](gui.md#mode)), or over USB with `set mode sdgecko` and `set mode gc` (see [USB-CDC commands](usb.md#general-usb-cdc-command-interface)). Software on the GameCube can switch back to memory card mode with the vendor command `CMD62` and argument `0x464D4D43` ("FMMC"). The switch happens without a restart. FlipperMCE appears removed for about a second so the GameCube detects the new device, and it starts in the last used mode.
 
+## USB Gecko Mode
+
+In USB Gecko Mode, FlipperMCE emulates a USB Gecko: the GameCube talks to it like to a USB Gecko in the memory card slot, and FlipperMCE passes the data on to the computer over a second USB serial port. Memory card emulation stops. Console output (OSReport, printf with a USB Gecko console), DOL uploads to gekkoboot or PicoLoader and other USB Gecko tools work through it, at about the speed of a real USB Gecko (around 190 KiB/s to the computer, 165 KiB/s to the GameCube).
+
+Switch modes in the menu under **Mode** (see [Display and menus](gui.md#mode)), or over USB with `set mode usbgecko` and `set mode gc` (see [USB-CDC commands](usb.md#general-usb-cdc-command-interface)). As with SDGecko Mode, the switch happens in place, FlipperMCE appears removed for about a second, and it starts in the last used mode. Software on the GameCube can switch back to memory card mode with the 16-bit USB Gecko command `0x8F4D`, which a real USB Gecko ignores.
+
+The computer sees the second serial port only in this mode; the first one keeps the command interface. Without a terminal on the second port, the GameCube's output is dropped, so the GameCube never waits for it. Tools that address the USB Gecko through the FTDI driver (D2XX) instead of a serial port cannot find FlipperMCE; tools that take a serial port name, such as gekkoboot's upload script, can. The USB Gecko's own flash memory is not emulated.
+
 ## Known Issues
 
 ### The Wii does not recognize the card

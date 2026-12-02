@@ -98,6 +98,20 @@ static void test_settings(void) {
     expect_encoding("Encoding=WORLD\n");
     settings_init();
     assert(!settings_get_gc_encoding());
+
+    /* The start mode is kept in two system flag bits, next to the others */
+    assert(settings_get_start_mode() == DEVICE_MODE_MC);
+    settings_set_tap_switches_card(true);
+    settings_set_start_mode(DEVICE_MODE_USBGECKO);
+    settings_init();
+    assert(settings_get_start_mode() == DEVICE_MODE_USBGECKO && settings_get_tap_switches_card());
+    settings_set_start_mode(DEVICE_MODE_SDGECKO);
+    settings_init();
+    assert(settings_get_start_mode() == DEVICE_MODE_SDGECKO && settings_get_tap_switches_card());
+    settings_set_start_mode(DEVICE_MODE_USB_STORAGE); /* not a start mode */
+    settings_init();
+    assert(settings_get_start_mode() == DEVICE_MODE_MC && settings_get_tap_switches_card());
+    settings_set_tap_switches_card(false);
     core1_resident = true;
 
     FILE *file = fopen(".flippermce/settings.ini", "w");

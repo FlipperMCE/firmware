@@ -11,6 +11,7 @@ FlipperMCE is a GameCube *MemoryCard Emulator* that is heavily based on sd2psx b
 - **GameCube:** 4-64 MBit card sizes, Western and Japanese encoding
 - **GameCube:** MMCE support (microSD access for Swiss, cubiboot and other loaders)
 - **GameCube:** SDGecko Mode (SD Gecko emulation)
+- **GameCube:** USB Gecko Mode (USB Gecko emulation over USB serial)
 - **General:** Settings file
 - **General:** Per Card Config
 - **General:** Game2Folder mapping
@@ -21,7 +22,7 @@ FlipperMCE is a GameCube *MemoryCard Emulator* that is heavily based on sd2psx b
 
 ## Documentation
 
-- [GameCube features](doc/features.md) — game ID switching, card sizes, MMCE support, SDGecko Mode, and known issues.
+- [GameCube features](doc/features.md) — game ID switching, card sizes, MMCE support, SDGecko Mode, USB Gecko Mode, and known issues.
 - [Configuration](doc/configuration.md) — settings file, per-card options, and Game2Folder mapping.
 - [USB interfaces](doc/usb.md) — USB-CDC commands, USB mass storage, and updating the firmware.
 - [Display and menus](doc/gui.md) — main screen, status icons, and the on-device menu.

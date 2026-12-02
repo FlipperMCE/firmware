@@ -48,6 +48,8 @@ typedef struct {
 #define SETTINGS_SYS_FLAGS_DIM_MASK        (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
 #define SETTINGS_SYS_FLAGS_TAP_CARD        (1u << 5)
 #define SETTINGS_SYS_FLAGS_SDGECKO         (1u << 6) /* SDGecko Mode instead of memory card */
+#define SETTINGS_SYS_FLAGS_USBGECKO        (1u << 7) /* USB Gecko Mode instead of memory card */
+#define SETTINGS_SYS_FLAGS_START_MODE      (SETTINGS_SYS_FLAGS_SDGECKO | SETTINGS_SYS_FLAGS_USBGECKO)
 
 _Static_assert(sizeof(settings_t) == 48, "unexpected padding in the settings structure");
 
@@ -327,13 +329,22 @@ bool settings_get_display_flipped() {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY);
 }
 
-bool settings_get_sdgecko_mode(void) {
-    return (settings.sys_flags & SETTINGS_SYS_FLAGS_SDGECKO) != 0;
+device_mode_t settings_get_start_mode(void) {
+    switch (settings.sys_flags & SETTINGS_SYS_FLAGS_START_MODE) {
+        case SETTINGS_SYS_FLAGS_SDGECKO: return DEVICE_MODE_SDGECKO;
+        case SETTINGS_SYS_FLAGS_USBGECKO: return DEVICE_MODE_USBGECKO;
+        default: return DEVICE_MODE_MC;
+    }
 }
 
-void settings_set_sdgecko_mode(bool enabled) {
-    if (enabled != settings_get_sdgecko_mode()) {
-        settings.sys_flags ^= SETTINGS_SYS_FLAGS_SDGECKO;
+void settings_set_start_mode(device_mode_t mode) {
+    uint8_t flags = 0;
+    if (mode == DEVICE_MODE_SDGECKO)
+        flags = SETTINGS_SYS_FLAGS_SDGECKO;
+    else if (mode == DEVICE_MODE_USBGECKO)
+        flags = SETTINGS_SYS_FLAGS_USBGECKO;
+    if ((settings.sys_flags & SETTINGS_SYS_FLAGS_START_MODE) != flags) {
+        settings.sys_flags = (uint8_t)((settings.sys_flags & ~SETTINGS_SYS_FLAGS_START_MODE) | flags);
         SETTINGS_UPDATE_FIELD(sys_flags);
     }
 }

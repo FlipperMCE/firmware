@@ -1,0 +1,113 @@
+; USB Gecko Mode: the USB Gecko's 16-bit EXI command transfers.
+;
+; Pins are injected by CMake (see misc/variants.cmake).
+.define PUBLIC PIN_GC_INT ${PIN_GC_INT}
+.define PUBLIC PIN_GC_SEL ${PIN_GC_SEL}
+.define PUBLIC PIN_GC_CLK ${PIN_GC_CLK}
+.define PUBLIC PIN_GC_DI ${PIN_GC_DI}
+.define PUBLIC PIN_GC_DO ${PIN_GC_DO}
+
+; Every transfer is one 16-bit word per chip select, MSB first, at EXI
+; 32 MHz (27 MHz on the GameCube): a command in bits 15..12 and the device's
+; answer in bits 11..0 of the same word (libogc2 usbgecko.c):
+;   9xxx alive        any of bits 10, 6..4 set
+;   Axxx receive      bit 11 = byte valid, bits 7..0 = the byte
+;   Bccx send cc      bit 10 = byte taken
+;   Cxxx send ready   bit 10
+;   Dxxx recv ready   bit 10
+; Only bit 10 depends on the command (D: a byte waits, others: room to send),
+; so Core 1 prepares the whole answer before the transfer and this program
+; picks bit 10 after the 4th edge. Data changes right after each rising edge
+; (the host samples on the next one, ~9 PIO cycles later at 27 MHz), and every
+; out is the instruction right after its wait 1.
+;
+; Answer word pulled from the TX FIFO (left-aligned):
+;   31     bit 11
+;   30     bit 10 for D
+;   29     bit 10 for every other command
+;   28..19 bits 9..0
+;   18     0: DO after the 16th bit (EXI_GetID reads 0 behind the command)
+;   2..1   11: marker, see below
+; Y = 0xD (set by Core 1). With an empty TX FIFO "pull noblock" loads X = 0:
+; nothing to receive, no room to send, so the GameCube simply retries.
+;
+; RX FIFO, one word per transfer: received word << 16 | 16 bits of the
+; remaining answer. Its bit 15 is the marker of a pulled answer (the D path
+; shifts one bit less, which moves the marker from bits 15..14 to 14..13 but
+; leaves bit 15 set); 0 means the transfer got X. Core 1 only applies a
+; receive or send that got its own answer.
+;
+; DO is driven only while selected (side-set on pindirs); a transfer of fewer
+; than 16 bits is reset by Core 1 once the chip select has risen.
+.program ugk_exi
+.side_set 1 opt pindirs
+.wrap_target
+    pull noblock            side 0  ; deselected: DO released
+public idle:
+    wait 0 gpio PIN_GC_SEL
+    set pins, 0             side 1  ; bits 15..12 read as 0
+    set x, 2
+cmd_bits:
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    in pins, 1
+    jmp x-- cmd_bits
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK          ; 4th edge: command complete
+    out pins, 1                     ; bit 11
+    in pins, 1
+    mov x, isr
+    jmp x!=y other
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    out pins, 1                     ; bit 10 for D
+    jmp data
+other:
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    out pins, 2                     ; bit 10: one pin takes the second bit
+data:
+    in pins, 1                      ; 5th bit
+    set x, 10
+public data_bits:
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    out pins, 1                     ; bits 9..0, then 0 after the 16th edge
+    in pins, 1
+    jmp x-- data_bits
+    in osr, 16
+    push noblock
+    mov x, null                     ; fill for "pull noblock"
+    wait 1 gpio PIN_GC_SEL
+.wrap
+
+% c-sdk {
+
+static inline void ugk_exi_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = ugk_exi_program_get_default_config(offset);
+
+    sm_config_set_in_pins(&c, PIN_GC_DI);
+    sm_config_set_out_pins(&c, PIN_GC_DO, 1);
+    sm_config_set_set_pins(&c, PIN_GC_DO, 1);
+    sm_config_set_sideset_pins(&c, PIN_GC_DO);
+
+    pio_sm_set_pins_with_mask(pio, sm, 0, 1u << PIN_GC_DO);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_DO, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_DI, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_SEL, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_CLK, 1, false);
+    pio_gpio_init(pio, PIN_GC_DO);
+
+    /* MSB first both ways, no autopush/autopull */
+    sm_config_set_in_shift(&c, false, false, 32);
+    sm_config_set_out_shift(&c, false, false, 32);
+
+    /* Starts with the pull: the first answer is queued before enabling */
+    pio_sm_init(pio, sm, offset, &c);
+
+    /* X = 0 (fill), Y = 0xD (recv ready) */
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, 0));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, 0xD));
+}
+
+%}

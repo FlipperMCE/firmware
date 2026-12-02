@@ -6,7 +6,7 @@
 #include "tusb.h"
 #include "device/dcd.h"
 
-static bool mass_profile;
+static usb_profile_t profile;
 static bool attached;
 /* Holds a complete maximum-length directory listing without polling from stdio. */
 static char output_buffer[2048];
@@ -79,14 +79,14 @@ void usb_session_disconnect(void) {
     dcd_int_enable(0);
 }
 
-void usb_session_set_mass(bool mass) {
-    if (attached && mass_profile == mass) return;
+void usb_session_set_profile(usb_profile_t next) {
+    if (attached && profile == next) return;
     usb_session_disconnect();
-    mass_profile = mass;
+    profile = next;
     tud_connect();
     attached = true;
 }
 
-bool usb_session_is_mass(void) {
-    return mass_profile;
+usb_profile_t usb_session_profile(void) {
+    return profile;
 }

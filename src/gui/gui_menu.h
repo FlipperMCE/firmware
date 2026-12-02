@@ -2,9 +2,11 @@
 
 #include "lvgl.h"
 
+#include "device_mode.h"
+
 void gui_menu_create(lv_obj_t *screen);
 void gui_menu_collect(void);
 void gui_menu_reset(void);
-/* Show the rows that apply to SDGecko Mode or memory card mode */
-void gui_menu_set_sdgecko(bool sdgecko);
+/* Show the mode and the rows that apply to it */
+void gui_menu_set_mode(device_mode_t mode);
 void gui_menu_set_usb_status(const char *status);

@@ -45,7 +45,7 @@ add_executable(${TARGET_NAME}
     src/main.c
     src/serial_input.c
     src/gc.c
-    src/sdgecko_mode.c
+    src/gecko_mode.c
     src/device_mode.c
 
     src/game_db/game_db.c
@@ -129,6 +129,7 @@ target_sources(${TARGET_NAME} PRIVATE
     src/usb/usb_descriptors.c
     src/usb/usb_reset.c
     src/usb/usb_mass.c
+    src/usb/usb_gecko.c
     src/usb/usb_storage.c)
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
 target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id

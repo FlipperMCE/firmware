@@ -55,7 +55,20 @@ In [SDGecko Mode](features.md#sdgecko-mode), the screen follows the layout of th
 - **Read** and **Write:** the amount of data the GameCube read and wrote since the mode started. The dot in the top right of each lights up while data is transferred.
 - **Text line:** `SD Gecko Mode`, or the number of failed writes if there were any.
 
-Pressing both buttons together opens the menu. While FlipperMCE switches between memory card mode and SDGecko Mode, **Switching mode** is shown.
+Pressing both buttons together opens the menu. While FlipperMCE switches between memory card mode and a gecko mode, **Switching mode** is shown.
+
+## USB Gecko Mode
+
+| Port closed | Port open, data transferred |
+| --- | --- |
+| <img src="images/gui/usbgecko-idle.png" width="256" alt="USB Gecko Mode screen, no terminal"> | <img src="images/gui/usbgecko-active.png" width="256" alt="USB Gecko Mode screen with activity indicators"> |
+
+In [USB Gecko Mode](features.md#usb-gecko-mode), the screen has the same layout:
+
+- **Top line:** `Port open` while a terminal has the USB Gecko serial port open, `Port closed` otherwise (output from the GameCube is then dropped).
+- **To PC** and **To GC:** the data sent to the computer and to the GameCube since the mode started. The dot lights up while data is transferred.
+
+Pressing both buttons together opens the menu.
 
 ## Menu
 
@@ -73,11 +86,11 @@ The title of a page stays at the top while its entries scroll. Entries show thei
 
 ### Mode
 
-| Mode | SD Gecko? |
-| --- | --- |
-| <img src="images/gui/menu-mode.png" width="256" alt="Mode page"> | <img src="images/gui/menu-sdgecko-confirm.png" width="256" alt="SDGecko Mode confirmation page"> |
+| Mode | SD Gecko? | USB Gecko? |
+| --- | --- | --- |
+| <img src="images/gui/menu-mode.png" width="256" alt="Mode page"> | <img src="images/gui/menu-sdgecko-confirm.png" width="256" alt="SDGecko Mode confirmation page"> | <img src="images/gui/menu-usbgecko-confirm.png" width="256" alt="USB Gecko Mode confirmation page"> |
 
-**Mode** selects **Memory Card** or **SD Gecko** (see [SDGecko Mode](features.md#sdgecko-mode)). Switching to SD Gecko asks for confirmation first, since the memory card is turned off.
+**Mode** selects **Memory Card**, **SD Gecko** or **USB Gecko** (see [SDGecko Mode](features.md#sdgecko-mode) and [USB Gecko Mode](features.md#usb-gecko-mode)). Switching to a gecko mode asks for confirmation first, since the memory card is turned off. To change from one gecko mode to the other, switch to **Memory Card** first.
 
 ### Tap action
 

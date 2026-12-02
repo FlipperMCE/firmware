@@ -4,13 +4,15 @@
 
 /*
  * What Core 1, PIO0 and the microSD are used for. Memory card mode is the
- * default; SDGecko Mode and USB storage take them over and hand them back.
+ * default; SDGecko Mode, USB Gecko Mode and USB storage take them over and
+ * hand them back.
  * A mode is current from the moment its switch was accepted until it has
  * handed back, so only one switch runs at a time.
  */
 typedef enum {
     DEVICE_MODE_MC,
     DEVICE_MODE_SDGECKO,
+    DEVICE_MODE_USBGECKO,
     DEVICE_MODE_USB_STORAGE,
 } device_mode_t;
 
