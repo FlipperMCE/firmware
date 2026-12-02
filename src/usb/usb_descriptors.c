@@ -1,5 +1,6 @@
 #include "usb_session.h"
 #include "pico/unique_id.h"
+#include "pico/usb_reset_interface.h"
 #include "tusb.h"
 
 /* Match the SDK CDC VID/PID; use a distinct PID for the composite profile. */
@@ -10,16 +11,23 @@ static const tusb_desc_device_t devices[] = {
       MISC_SUBCLASS_COMMON, MISC_PROTOCOL_IAD, 64, 0x2e8a, 0x000b, 0x0100, 1, 5, 3, 1 },
 };
 
-#define CDC_LENGTH (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN)
+/* picotool's reset interface (usb_reset.c), like the SDK's USB stdio */
+#define RESET_DESCRIPTOR(itf) \
+    9, TUSB_DESC_INTERFACE, itf, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC, \
+    RESET_INTERFACE_SUBCLASS, RESET_INTERFACE_PROTOCOL, 6
+
+#define CDC_LENGTH (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + 9)
 #define MASS_LENGTH (CDC_LENGTH + TUD_MSC_DESC_LEN)
 static const uint8_t cdc_config[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 2, 0, CDC_LENGTH, 0, 250),
+    TUD_CONFIG_DESCRIPTOR(1, 3, 0, CDC_LENGTH, 0, 250),
     TUD_CDC_DESCRIPTOR(0, 4, 0x81, 8, 0x02, 0x82, 64),
+    RESET_DESCRIPTOR(2),
 };
 static const uint8_t mass_config[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 3, 0, MASS_LENGTH, 0, 250),
+    TUD_CONFIG_DESCRIPTOR(1, 4, 0, MASS_LENGTH, 0, 250),
     TUD_CDC_DESCRIPTOR(0, 4, 0x81, 8, 0x02, 0x82, 64),
-    TUD_MSC_DESCRIPTOR(2, 0, 0x03, 0x83, 64),
+    RESET_DESCRIPTOR(2),
+    TUD_MSC_DESCRIPTOR(3, 0, 0x03, 0x83, 64),
 };
 
 const uint8_t *tud_descriptor_device_cb(void) {
@@ -34,7 +42,7 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
     static uint16_t desc[32];
     static char serial[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + 1];
     static const char *const strings[] = {
-        NULL, "FlipperMCE", "FlipperMCE Serial", serial, "Serial", "FlipperMCE SD Storage",
+        NULL, "FlipperMCE", "FlipperMCE Serial", serial, "Serial", "FlipperMCE SD Storage", "Reset",
     };
     if (index == 0) {
         desc[0] = (TUSB_DESC_STRING << 8) | 4;

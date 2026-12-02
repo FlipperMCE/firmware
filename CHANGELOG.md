@@ -26,6 +26,7 @@
 
 ### Changed behavior
 
+- `picotool reboot -u` and 1200 baud on the serial port reboot into the bootloader in every build, like sd2psXtd.
 - Reworked the display to follow the sd2psXtd GUI: main screen with card status header, menu with scrolling pages, and a new SDGecko Mode screen.
 - Redrew the GameCube icon, and replaced the encoding letter after the block count with a **W** or **J** badge next to the icon.
 - Game ID cards are shown without the `DL-DOL-` prefix of their folder, e.g. `GALE-USA`.

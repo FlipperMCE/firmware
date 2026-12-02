@@ -38,4 +38,4 @@ Host regression checks for the mass storage callbacks and microSD ownership tran
 
 ## Updating the Firmware
 
-Hold either button while connecting FlipperMCE to the computer. It starts in the RP2040 bootloader and appears as the `RPI-RP2` drive. Copy the firmware `.uf2` file onto that drive.
+Hold either button while connecting FlipperMCE to the computer. It starts in the RP2040 bootloader and appears as the `RPI-RP2` drive. Copy the firmware `.uf2` file onto that drive. With FlipperMCE connected (not in USB storage), `picotool reboot -f -u` or opening the serial port at 1200 baud starts the bootloader as well, and `picotool load -x` flashes a firmware directly.

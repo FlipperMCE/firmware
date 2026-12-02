@@ -128,10 +128,12 @@ if(FLIPPERMCE_USB_MSC)
     target_sources(${TARGET_NAME} PRIVATE
         src/usb/usb_session.c
         src/usb/usb_descriptors.c
+        src/usb/usb_reset.c
         src/usb/usb_mass.c
         src/usb/usb_storage.c)
     target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
-    target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id)
+    target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id
+                          pico_usb_reset_interface_headers)
 endif()
 
 if (FLIPPERMCE)
@@ -153,11 +155,8 @@ if(DEBUG_USB_UART)
     target_compile_definitions(flippermce_common PUBLIC -DDEBUG_USB_UART -DMMCE_DEBUG)
     target_compile_definitions(${TARGET_NAME} PRIVATE PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=${DEBUG_STARTUP_DELAY}*1000)
 else()
-    # Release commands use CDC without the SDK's immediate reset shortcuts.
     target_compile_definitions(${TARGET_NAME} PRIVATE
-        PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000
-        PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=0
-        PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=0)
+        PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000)
 endif()
 if(NOT FLIPPERMCE_USB_MSC)
     pico_enable_stdio_usb(${TARGET_NAME} 1)
