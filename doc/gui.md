@@ -59,14 +59,15 @@ Pressing both buttons together opens the menu. While FlipperMCE switches between
 
 ## USB Gecko Mode
 
-| Port closed | Port open, data transferred |
-| --- | --- |
-| <img src="images/gui/usbgecko-idle.png" width="256" alt="USB Gecko Mode screen, no terminal"> | <img src="images/gui/usbgecko-active.png" width="256" alt="USB Gecko Mode screen with activity indicators"> |
+| Port closed | Output kept | Port open, data transferred |
+| --- | --- | --- |
+| <img src="images/gui/usbgecko-idle.png" width="256" alt="USB Gecko Mode screen, no terminal"> | <img src="images/gui/usbgecko-kept.png" width="256" alt="USB Gecko Mode screen with output kept for the computer"> | <img src="images/gui/usbgecko-active.png" width="256" alt="USB Gecko Mode screen with activity indicators"> |
 
 In [USB Gecko Mode](features.md#usb-gecko-mode), the screen has the same layout:
 
-- **Top line:** `Port open` while a terminal has the USB Gecko serial port open, `Port closed` otherwise (output from the GameCube is then dropped).
-- **To PC** and **To GC:** the data sent to the computer and to the GameCube since the mode started. The dot lights up while data is transferred.
+- **Top line:** `Port open` while a terminal has the USB Gecko serial port open, `Port closed` otherwise.
+- **To PC** and **To GC:** the data the GameCube sent and received since the mode started. The dot lights up while data is transferred.
+- **Text line:** `USB Gecko Mode`, or `Kept` and the amount of GameCube output waiting for a terminal to open the port.
 
 Pressing both buttons together opens the menu.
 

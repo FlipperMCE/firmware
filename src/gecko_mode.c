@@ -29,6 +29,7 @@ typedef struct {
 } backend_t;
 
 static bool usb_start(void) {
+    usb_gecko_reset();
     usbgecko_start();
     serial_input_reset();
     usb_session_set_profile(USB_PROFILE_GECKO);

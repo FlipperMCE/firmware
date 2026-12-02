@@ -58,7 +58,7 @@ static lv_obj_t *splash_version;
 static lv_obj_t *scr_mode_switch, *mode_switch_text;
 static lv_obj_t *scr_sdgecko, *sdgecko_size_lbl, *sdgecko_read_lbl, *sdgecko_write_lbl, *sdgecko_err_lbl;
 static lv_obj_t *sdgecko_read_indicator, *sdgecko_write_indicator;
-static lv_obj_t *scr_usbgecko, *usbgecko_port_lbl, *usbgecko_out_lbl, *usbgecko_in_lbl;
+static lv_obj_t *scr_usbgecko, *usbgecko_port_lbl, *usbgecko_out_lbl, *usbgecko_in_lbl, *usbgecko_text_lbl;
 static lv_obj_t *usbgecko_out_indicator, *usbgecko_in_indicator;
 static lv_obj_t *main_capacity, *main_encoding;
 static lv_style_t style_inv, src_main_label_style;
@@ -743,7 +743,7 @@ static void create_usbgecko_screen(void) {
     usbgecko_out_indicator = ui_indicator(scr_usbgecko, 56, 18);
     usbgecko_in_indicator = ui_indicator(scr_usbgecko, 120, 18);
 
-    ui_label_create_at(scr_usbgecko, 2, 44, "USB Gecko Mode");
+    usbgecko_text_lbl = ui_label_create_at(scr_usbgecko, 2, 44, "");
     ui_label_create_at(scr_usbgecko, 48, 54, "Menu");
 }
 
@@ -804,6 +804,7 @@ static void update_usbgecko_screen(bool force) {
     static uint64_t last_update;
     static usbgecko_status_t shown;
     static bool shown_connected;
+    static uint32_t shown_backlog;
     const uint64_t now = time_us_64();
     if (!force && now - last_update < 250 * 1000)
         return;
@@ -812,11 +813,12 @@ static void update_usbgecko_screen(bool force) {
     usbgecko_status_t st;
     usbgecko_get_status(&st);
     const bool connected = usb_gecko_connected();
+    const uint32_t backlog = usb_gecko_backlog();
     const bool out = st.bytes_from_gc != shown.bytes_from_gc;
     const bool in = st.bytes_to_gc != shown.bytes_to_gc;
     ui_set_visible(usbgecko_out_indicator, out && !force);
     ui_set_visible(usbgecko_in_indicator, in && !force);
-    if (!force && !out && !in && connected == shown_connected)
+    if (!force && !out && !in && connected == shown_connected && backlog == shown_backlog)
         return;
     if (!force)
         oled_update_last_action_time();
@@ -824,8 +826,16 @@ static void update_usbgecko_screen(bool force) {
     lv_label_set_text_static(usbgecko_port_lbl, connected ? "Port open" : "Port closed");
     ui_label_set_bytes(usbgecko_out_lbl, st.bytes_from_gc);
     ui_label_set_bytes(usbgecko_in_lbl, st.bytes_to_gc);
+    if (backlog) {
+        /* Output kept until a terminal opens the port */
+        ui_label_set_bytes(usbgecko_text_lbl, backlog);
+        lv_label_ins_text(usbgecko_text_lbl, 0, "Kept ");
+    } else {
+        lv_label_set_text_static(usbgecko_text_lbl, "USB Gecko Mode");
+    }
     shown = st;
     shown_connected = connected;
+    shown_backlog = backlog;
 }
 
 static void create_ui(void) {

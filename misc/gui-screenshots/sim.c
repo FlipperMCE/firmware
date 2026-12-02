@@ -156,6 +156,11 @@ int main(int argc, char **argv) {
     gui_mode_activate();
     step(300);
     shot("usbgecko-idle");
+    sim.gecko_from_gc = 12u * 1024u + 300u;
+    sim.gecko_backlog = sim.gecko_from_gc;
+    step(300);
+    shot("usbgecko-kept");
+    sim.gecko_backlog = 0;
     sim.gecko_port_open = true;
     sim.gecko_from_gc = 48u * 1024u + 512u;
     sim.gecko_to_gc = 1024u * 1024u * 3u + 300u * 1024u;

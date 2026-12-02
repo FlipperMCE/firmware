@@ -41,7 +41,7 @@ In USB Gecko Mode, FlipperMCE emulates a USB Gecko: the GameCube talks to it lik
 
 Switch modes in the menu under **Mode** (see [Display and menus](gui.md#mode)), or over USB with `set mode usbgecko` and `set mode gc` (see [USB-CDC commands](usb.md#general-usb-cdc-command-interface)). As with SDGecko Mode, the switch happens in place, FlipperMCE appears removed for about a second, and it starts in the last used mode. Software on the GameCube can switch back to memory card mode with the 16-bit USB Gecko command `0x8F4D`, which a real USB Gecko ignores.
 
-The computer sees the second serial port only in this mode; the first one keeps the command interface. Without a terminal on the second port, the GameCube's output is dropped, so the GameCube never waits for it. Tools that address the USB Gecko through the FTDI driver (D2XX) instead of a serial port cannot find FlipperMCE; tools that take a serial port name, such as gekkoboot's upload script, can. The USB Gecko's own flash memory is not emulated.
+The computer sees the second serial port only in this mode; the first one keeps the command interface. While no terminal has the second port open, FlipperMCE keeps the GameCube's output in its PSRAM (up to 8 MB, the oldest output goes first) and sends it as soon as a terminal opens the port, so neither side waits for the other and early boot messages are not lost. Tools that address the USB Gecko through the FTDI driver (D2XX) instead of a serial port cannot find FlipperMCE; tools that take a serial port name, such as gekkoboot's upload script, can. The USB Gecko's own flash memory is not emulated.
 
 ## Known Issues
 

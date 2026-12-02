@@ -68,6 +68,7 @@ PRIVATE
     flippermce_gui
     gc_card
     sd_fat
+    psram
 )
 
 

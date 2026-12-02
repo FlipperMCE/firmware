@@ -89,6 +89,7 @@ void usbgecko_get_status(usbgecko_status_t *status) {
     *status = (usbgecko_status_t){sim.gecko_from_gc, sim.gecko_to_gc};
 }
 bool usb_gecko_connected(void) { return sim.gecko_port_open; }
+uint32_t usb_gecko_backlog(void) { return sim.gecko_backlog; }
 
 
 /* Names and images */
