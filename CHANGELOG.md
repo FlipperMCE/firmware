@@ -1,0 +1,75 @@
+# Changelog
+
+## Unreleased
+
+### Features
+
+- Added SDGecko Mode: FlipperMCE emulates an SD Gecko with the whole microSD, at up to 27 MHz. It is switched in place from the menu, over USB or by the GameCube, and remembered across restarts.
+- Added a USB-CDC command interface for card, channel and game ID selection, status, mode switching, and listing microSD files.
+- Added experimental USB mass storage for accessing the microSD from a computer (build option `FLIPPERMCE_USB_MSC`).
+- Added support for GPT and superfloppy microSD layouts.
+- Added display settings for auto off, dimming, contrast, VCOMH and the tap action, and a custom boot splash installed from `splash.bin` on the microSD. **Reset Splash** restores the built-in one.
+- Added the firmware version to the default boot splash, and a `D` for debug builds.
+- Added microSD details (CID) to the Info menu and the boot diagnostics.
+
+### Fixes
+
+- Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
+- Fixed the memory card not being detected by games after booting from MMCE: a card switch no longer waits for a pending MMCE interrupt.
+- Fixed games missing from the GameDB: their name is decoded from the loader and shown as transmitted.
+- Fixed a missing game name after setting a game ID.
+- Fixed switching cards while the card image screen was shown.
+- Fixed the GameCube card lifecycle on card switches and in exclusive MMCE mode.
+- Added missing credits to @niemasd for GameDB-GC.
+
+### Changed behavior
+
+- Reworked the display to follow the sd2psXtd GUI: main screen with card status header, menu with scrolling pages, and a new SDGecko Mode screen.
+- Redrew the GameCube icon, and replaced the encoding letter after the block count with a **W** or **J** badge next to the icon.
+- Game ID cards are shown without the `DL-DOL-` prefix of their folder, e.g. `GALE-USA`.
+- OLED frames are sent with DMA (build option `FLIPPERMCE_OLED_DMA`).
+- Reorganized the documentation and added screenshots rendered from the GUI code.
+
+## 1.1.3 - 2026-01-14
+
+### Features
+
+- Added the pre-boot memory card ID.
+- Debug builds continue booting if the PSRAM is not identified.
+
+### Fixes
+
+- Fixed loading the settings from the microSD.
+- Fixed returning when no write has been started.
+- Fixed the release build.
+
+### Changed behavior
+
+- Writes use DMA.
+
+## 1.1.2 - 2025-11-26
+
+### Fixes
+
+- Fixed Game2Folder mapping.
+
+## 1.1.1 - 2025-11-20
+
+### Fixes
+
+- Fixed some games seeing corrupt cards.
+- Fixed a race condition in block reads, and block reads use DMA.
+- Fixed the unlock for games like the Zelda Collector's Edition.
+- Fixed card changes in SD mode.
+
+## 1.1.0 - 2025-11-01
+
+### Features
+
+- Added card images (game splash).
+- Added Block Device Mode (MMCE microSD access).
+
+### Fixes
+
+- Fixed GCMM compatibility.
+- Many robustness fixes.

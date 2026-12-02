@@ -1,0 +1,41 @@
+# USB Interfaces
+
+[← Back to README](../README.md)
+
+## General: USB-CDC Command Interface
+
+FlipperMCE shows up as a USB serial port. Open it in a terminal and submit commands with Enter. Enable local echo in the terminal to see what you type.
+
+```text
+help
+version
+status
+card next|prev|NUMBER
+channel next|prev|NUMBER
+game ID
+set card NUMBER [channel NUMBER]
+set game ID [channel NUMBER]
+set mode sdgecko
+set mode gc
+ls [PATH]
+stat PATH
+```
+
+- `game` and `set game` take a four-character GameCube ID, for example `game GZLE`.
+- `set mode sdgecko` switches to [SDGecko Mode](features.md#sdgecko-mode). In SDGecko Mode, only `help`, `version`, `status` and `set mode gc` are available; `status` then shows the amount of data read and written.
+- `ls` lists up to 16 entries of a microSD directory, `stat` shows one file or directory.
+- Card selection and filesystem commands answer busy while the device switches cards, writes, or serves raw microSD access to the GameCube.
+
+Debug builds also accept `reset bl` (reboot into the bootloader) and `reset dev` (restart).
+
+## USB Mass Storage
+
+USB mass storage is an experimental build option: build with `-DFLIPPERMCE_USB_MSC=ON`. It adds **USB Storage** to the main menu and the `set mode mass` command. FlipperMCE then disconnects from the GameCube and reconnects to the computer as a USB serial port and a drive with the entire microSD. Entry is refused while the GameCube accesses the microSD or a card operation is active.
+
+Eject the drive in the operating system to return to the selected GameCube card. The serial port re-enumerates on each transition. After a cable loss or suspend, reconnect and eject the drive. If the device reports a remount error after the eject, reconnect to the serial port and run `set mode gc` to retry. If the device lost power during a write, check the microSD in a card reader before returning it to the console.
+
+Host regression checks for the mass storage callbacks and microSD ownership transitions are available with `sh tests/msc/run.sh`.
+
+## Updating the Firmware
+
+Hold either button while connecting FlipperMCE to the computer. It starts in the RP2040 bootloader and appears as the `RPI-RP2` drive. Copy the firmware `.uf2` file onto that drive.

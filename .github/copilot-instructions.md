@@ -70,13 +70,16 @@ FlipperMCE is a memory card emulator firmware targeting RP2040-based hardware. K
 1. Modify `src/gui/gui.c` for screen behavior or `src/gui/gui_menu.c` for menus
 2. Test across different screen orientations (FlippedScreen setting)
 3. Ensure memory-efficient rendering
+4. Re-render the screenshots with `misc/gui-screenshots/render.sh` and check them; add new screens to `misc/gui-screenshots/sim.c`
+
+### Documentation
+- `README.md` stays short: feature list, documentation index, credits
+- User documentation lives in `doc/` (`features.md`, `configuration.md`, `usb.md`, `gui.md`, `customization.md`); each page links back to the README
+- Add user-visible changes to the `Unreleased` section of `CHANGELOG.md`, under Features, Fixes or Changed behavior
 
 ### Debugging
 - UART debug output available (see `debug.c`)
-- USB serial commands for testing:
-  - `blr` - Reset to bootloader
-  - `rrr` - Soft reset
-  - `ch+/ch-` - Change channel
+- USB serial commands for testing: see `doc/usb.md`; debug builds add `reset bl` (bootloader) and `reset dev` (restart)
 
 ## Integration Points
 
