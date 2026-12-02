@@ -47,8 +47,10 @@ bool __time_critical_func(gc_mmceman_block_request_read_sector)(uint32_t sector,
         return false;
 
     critical_section_enter_blocking(&sd_ops_crit);
-    bool accepted = read_sectors_remaining == 0 && sd_write_op.remaining == 0;
+    /* A new read replaces one the host gave up on (reset, missed INT). */
+    bool accepted = sd_write_op.remaining == 0;
     if (accepted) {
+        cancel_read();
         read_sectors_remaining = count;
         schedule_read(sd_read_front, sector);
         if (count > 1)
