@@ -2,37 +2,29 @@
 
 #include <stdio.h>
 
-#include "card_emu/gc_memory_card.h"
+#include "device_mode.h"
 #include "gc.h"
-#include "gc_cardman.h"
 #include "gui.h"
-#include "mmceman/gc_mmceman.h"
-#include "oled.h"
 #include "sd.h"
-#include "sdgecko_mode.h"
 #include "serial_input.h"
-#include "settings.h"
 #include "usb_session.h"
 #include "usb_storage.h"
 
 static enum {
     GC_RUNNING,
-    STORAGE_REQUESTED,
-    FLUSHING_CARD,
+    STOPPING_CARD,
     USB_STORAGE,
     MOUNT_FAILED,
     REMOUNT_REQUESTED,
 } state;
 
-bool usb_mass_busy(void) {
-    return state != GC_RUNNING;
-}
+static uint32_t sectors; /* read while mounted: unmounting ends the card */
 
-bool usb_mass_request(void) {
-    if (usb_mass_busy() || !sdgecko_mode_is_mc() || !gc_mmceman_storage_idle())
+bool usb_mass_enter(void) {
+    sectors = sd_sector_count();
+    if (!sectors)
         return false;
-
-    state = STORAGE_REQUESTED;
+    state = STOPPING_CARD;
     return true;
 }
 
@@ -43,29 +35,21 @@ bool usb_mass_retry_mount(void) {
     return true;
 }
 
-static void deny_handoff(const char *message) {
-    puts(message);
-    gui_usb_storage_denied();
+static void back_to_gc(void) {
     state = GC_RUNNING;
-}
-
-static void reopen_card(void) {
-    /* Keep the current card and channel even when Card Restore is off. */
-    gui_leave_usb_storage();
-    gc_open_card();
-    gc_memory_card_enter();
-    state = GC_RUNNING;
+    device_mode_set(DEVICE_MODE_MC);
 }
 
 static void remount_card(void) {
     usb_session_disconnect();
     serial_input_reset();
-    bool mounted = sd_sync_device() && sd_remount();
-    if (mounted)
-        settings_load_sd();
+    bool mounted = gc_reclaim();
     usb_session_set_mass(false);
     if (mounted) {
-        reopen_card();
+        /* Keep the current card and channel even when Card Restore is off. */
+        gui_usb_storage_leave();
+        gc_resume();
+        back_to_gc();
     } else {
         gui_usb_storage_error();
         state = MOUNT_FAILED;
@@ -73,35 +57,37 @@ static void remount_card(void) {
 }
 
 static void start_export(void) {
-    uint32_t sectors = sd_sector_count();
-    if (sectors == 0 || !gc_cardman_close(true)) {
-        gc_memory_card_enter();
-        deny_handoff("ERR could not persist the card and hand off the SD");
-        return;
-    }
     if (!usb_storage_begin(sectors)) {
         remount_card();
         return;
     }
-    gui_activate_usb_storage();
+    gui_usb_storage_activate();
     serial_input_reset();
     usb_session_set_mass(true);
     state = USB_STORAGE;
 }
 
+static void stop_card(void) {
+    switch (gc_release()) {
+        case GC_HANDOFF_BUSY:
+            return;
+        case GC_HANDOFF_FAILED:
+            puts("ERR memory card busy or not saved, staying in memory card mode");
+            gui_usb_storage_denied();
+            back_to_gc();
+            return;
+        case GC_HANDOFF_DONE:
+            start_export();
+            return;
+    }
+}
+
 void usb_mass_task(void) {
     switch (state) {
         case GC_RUNNING:
-            return;
-        case STORAGE_REQUESTED:
-            if (gc_memory_card_try_exit()) {
-                state = FLUSHING_CARD;
-            } else {
-                deny_handoff("ERR EXI did not become idle");
-            }
             break;
-        case FLUSHING_CARD:
-            start_export();
+        case STOPPING_CARD:
+            stop_card();
             break;
         case USB_STORAGE:
             if (usb_storage_ejected()) {
@@ -114,10 +100,5 @@ void usb_mass_task(void) {
             break;
         case MOUNT_FAILED:
             break;
-    }
-
-    if (usb_mass_busy()) {
-        gui_task();
-        oled_task();
     }
 }

@@ -5,6 +5,7 @@
 #include "sim.h"
 #include "gc/gc_cardman.h"
 #include "gc/sdgecko/sdgecko.h"
+#include "device_mode.h"
 #include "input.h"
 #include "sd.h"
 
@@ -78,12 +79,9 @@ void gc_mmceman_prev_idx(bool d) { (void)d; }
 void sdgecko_get_status(sdgecko_status_t *status) {
     *status = (sdgecko_status_t){sim.sd_sectors, sim.sd_read, sim.sd_written, sim.sd_write_errors};
 }
-bool sdgecko_mode_is_mc(void) { return !sim.sdgecko_mode; }
-bool sdgecko_mode_request(bool sdgecko) { (void)sdgecko; return true; }
+device_mode_t device_mode_get(void) { return sim.sdgecko_mode ? DEVICE_MODE_SDGECKO : DEVICE_MODE_MC; }
+bool device_mode_request(device_mode_t mode) { (void)mode; return true; }
 
-/* USB storage */
-bool usb_mass_request(void) { return true; }
-bool usb_mass_busy(void) { return false; }
 
 /* Names and images */
 void card_config_read_channel_name(const char *folder, const char *base, const char *channel, char *name,

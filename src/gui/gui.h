@@ -10,9 +10,8 @@ void gui_sdgecko_switching(void);
 void gui_sdgecko_error(const char *text);
 void gui_sdgecko_refused(void);
 void gui_sdgecko_activate(void);
-#if FLIPPERMCE_USB_MSC
-void gui_activate_usb_storage(void);
+/* USB storage (usb_mass.c) */
+void gui_usb_storage_activate(void);
 void gui_usb_storage_denied(void);
 void gui_usb_storage_error(void);
-void gui_leave_usb_storage(void);
-#endif
+void gui_usb_storage_leave(void);

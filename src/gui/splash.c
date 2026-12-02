@@ -334,7 +334,6 @@ bool splash_reset_default(void) {
     return stored[sizeof(splash_img)] == 0xff;
 }
 
-#if FLIPPERMCE_USB_MSC
 static const uint8_t usb_splash_img[sizeof(splash_img)] = {
     0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -407,7 +406,6 @@ void splash_load_usb(void) {
     memcpy(splash_img, usb_splash_img, sizeof(splash_img));
     splash_game_image_available = false;
 }
-#endif
 
 void splash_update_current(const char* card_folder, const char* card_base, int chan_idx) {
     splash_game_image_available = card_config_read_image(splash_img, card_folder, card_base, chan_idx);

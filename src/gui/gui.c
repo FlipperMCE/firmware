@@ -35,9 +35,7 @@
 #include "splash.h"
 #include "version/version.h"
 #include "sdgecko/sdgecko.h"
-#if FLIPPERMCE_USB_MSC
-#include "usb_mass.h"
-#endif
+#include "device_mode.h"
 
 #if LOG_LEVEL_GUI == 0
     #define log(x...)
@@ -73,10 +71,8 @@ static enum {
     UI_STATE_SD_MODE,
     UI_STATE_MODE_SWITCH, /* memory card <-> SDGecko Mode */
     UI_STATE_SDGECKO,
-#if FLIPPERMCE_USB_MSC
     UI_STATE_USB_STORAGE,
     UI_STATE_USB_ERROR,
-#endif
 } ui_state;
 static int current_progress;
 static int displayed_progress = -1;
@@ -362,10 +358,9 @@ static void keypad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     int pressed;
 
     data->state = LV_INDEV_STATE_RELEASED;
-#if FLIPPERMCE_USB_MSC
-    if (usb_mass_busy())
+    /* USB storage ignores the buttons until the drive is ejected */
+    if (device_mode_get() == DEVICE_MODE_USB_STORAGE)
         return;
-#endif
     if (ui_state == UI_STATE_SPLASH || !oled_is_powered_on())
         return;
 
@@ -931,8 +926,7 @@ void gui_sdgecko_activate(void) {
         ui_state = UI_STATE_SDGECKO;
 }
 
-#if FLIPPERMCE_USB_MSC
-void gui_activate_usb_storage(void) {
+void gui_usb_storage_activate(void) {
     gui_menu_set_usb_status("");
     input_flush();
     lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
@@ -957,7 +951,7 @@ void gui_usb_storage_error(void) {
     ui_state = UI_STATE_USB_ERROR;
 }
 
-void gui_leave_usb_storage(void) {
+void gui_usb_storage_leave(void) {
     input_wait_button_release();
     gui_menu_set_usb_status("");
     lv_label_set_text_static(g_progress_heading, "Loading card");
@@ -969,7 +963,6 @@ void gui_leave_usb_storage(void) {
     gui_request_refresh();
     ui_state = UI_STATE_SWITCHING;
 }
-#endif
 
 
 static void gui_update_state() {
@@ -977,9 +970,7 @@ static void gui_update_state() {
     if (prev_state != ui_state) {
         switch (ui_state) {
             case UI_STATE_GAME_IMG:
-#if FLIPPERMCE_USB_MSC
             case UI_STATE_USB_STORAGE:
-#endif
                 remove_splash_version();
                 /* fall through */
             case UI_STATE_SPLASH:
@@ -989,9 +980,7 @@ static void gui_update_state() {
                 ui_goto_screen(scr_main);
                 break;
             case UI_STATE_SWITCHING:
-#if FLIPPERMCE_USB_MSC
             case UI_STATE_USB_ERROR:
-#endif
                 ui_goto_screen(scr_card_switch);
                 break;
             case UI_STATE_MENU:
@@ -1014,14 +1003,12 @@ static void gui_update_state() {
 }
 
 void gui_task(void) {
-#if FLIPPERMCE_USB_MSC
     if (ui_state == UI_STATE_USB_STORAGE || ui_state == UI_STATE_USB_ERROR) {
         gui_update_state();
         oled_update_last_action_time();
         gui_tick();
         return;
     }
-#endif
     input_update_display(g_navbar);
 
     char card_name[127];

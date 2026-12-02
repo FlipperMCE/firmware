@@ -11,24 +11,19 @@
  * and closes the card image, unmounts the filesystem and hands Core 1, PIO0
  * and the raw microSD to SDGecko Mode. Leaving reverses that. Both ways the
  * card reads as removed for a second, so the GameCube re-detects the device.
+ * Switches are requested through device_mode_request().
  */
 
 /* After gc_init(): start in the saved mode. */
 void sdgecko_mode_boot(void);
 
-/* Ask for a mode switch (menu, serial, GameCube exit command). Returns false
- * if the request cannot be taken now (busy, USB storage, already there). */
-bool sdgecko_mode_request(bool sdgecko);
-
-/* SDGecko Mode is running or being switched to or from: memory card code
- * (gc_task, USB storage) must not run. */
-bool sdgecko_mode_active(void);
-
-/* Plain memory card mode: no SDGecko switch running or pending */
-bool sdgecko_mode_is_mc(void);
+/* For device_mode: start the switch into or out of SDGecko Mode. False if
+ * leaving cannot start now (still switching). */
+bool sdgecko_mode_enter(void);
+bool sdgecko_mode_leave(void);
 
 /* SDGecko Mode is running and the GameCube can use it */
 bool sdgecko_mode_running(void);
 
-/* Main loop, every iteration. Also runs the GUI while active. */
+/* Main loop, every iteration */
 void sdgecko_mode_task(void);

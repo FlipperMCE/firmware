@@ -939,7 +939,9 @@ static void wait_for_exit(void) {
     memcard_running = false;
 }
 
-static bool request_exit(void) {
+/* Stop the memory card at the next command boundary. Gives up after 250 ms
+ * when the GameCube keeps it busy; the caller may try again. */
+bool gc_memory_card_exit(void) {
     if (!memcard_running)
         return true;
     if (mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
@@ -961,16 +963,6 @@ static bool request_exit(void) {
         wait_for_exit();
     return accepted;
 }
-
-bool gc_memory_card_exit(void) {
-    return request_exit();
-}
-
-#if FLIPPERMCE_USB_MSC
-bool gc_memory_card_try_exit(void) {
-    return request_exit();
-}
-#endif
 
 /*
  * After a successful gc_memory_card_exit(): stop Core 1 and give back

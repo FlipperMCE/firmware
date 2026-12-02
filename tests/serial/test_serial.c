@@ -21,6 +21,11 @@ static int sd_iterate_dir(int fd, int previous) { (void)fd; (void)previous; retu
 static void sd_get_name(int fd, char *name, size_t size) { (void)fd; (void)name; (void)size; }
 static void sd_close(int fd) { (void)fd; }
 #include "../../src/serial_input.c"
+static device_mode_t mode = DEVICE_MODE_MC, requested = DEVICE_MODE_MC;
+device_mode_t device_mode_get(void) { return mode; }
+bool device_mode_request(device_mode_t target) { requested = target; return true; }
+bool sdgecko_mode_running(void) { return true; }
+void sdgecko_get_status(sdgecko_status_t *status) { *status = (sdgecko_status_t){0}; }
 bool gc_mmceman_serial_ready(void) { return ready; }
 bool gc_mmceman_serial_select(uint8_t command, uint8_t mode, uint16_t number, uint16_t channel) {
     (void)command; (void)mode;
@@ -49,6 +54,18 @@ int main(void) {
     ready = false;
     run("set card 5 channel 2\nset game GZLE channel 2\n");
     assert(calls == 3);
+    ready = true;
+
+    /* Short spellings expand to the full commands */
+    run("c+\nch-\nset channel 2\n");
+    assert(calls == 6 && selected == 2);
+
+    /* Mode switches go through device_mode; SDGecko Mode has no card commands */
+    run("set mode sdgecko\n");
+    assert(requested == DEVICE_MODE_SDGECKO);
+    mode = DEVICE_MODE_SDGECKO;
+    run("set card 5\nset mode gc\n");
+    assert(calls == 6 && requested == DEVICE_MODE_MC);
     puts("CDC command tests passed");
     return 0;
 }

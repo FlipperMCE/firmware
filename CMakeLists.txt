@@ -15,7 +15,6 @@ add_compile_options(-Wall -Wextra -Wconversion)
 
 option(FLIPPERMCE_OLED_DMA   "Use DMA transfers for OLED frames" ON)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
-option(FLIPPERMCE_USB_MSC "Enable temporary USB mass storage" ON)
 
 # variants
 include(misc/variants.cmake)
@@ -47,6 +46,7 @@ add_executable(${TARGET_NAME}
     src/serial_input.c
     src/gc.c
     src/sdgecko_mode.c
+    src/device_mode.c
 
     src/game_db/game_db.c
     src/wear_leveling/wear_leveling.c
@@ -122,19 +122,17 @@ target_compile_definitions(flippermce_common PUBLIC
                             -DFEAT_PS2_CARDSIZE=1
                             -DFEAT_PS2_MMCE=1)
 
-if(FLIPPERMCE_USB_MSC)
-    target_compile_definitions(flippermce_common PUBLIC FLIPPERMCE_USB_MSC=1)
-    target_include_directories(flippermce_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
-    target_sources(${TARGET_NAME} PRIVATE
-        src/usb/usb_session.c
-        src/usb/usb_descriptors.c
-        src/usb/usb_reset.c
-        src/usb/usb_mass.c
-        src/usb/usb_storage.c)
-    target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
-    target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id
-                          pico_usb_reset_interface_headers)
-endif()
+# USB: serial port, picotool reset interface and USB storage
+target_include_directories(flippermce_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
+target_sources(${TARGET_NAME} PRIVATE
+    src/usb/usb_session.c
+    src/usb/usb_descriptors.c
+    src/usb/usb_reset.c
+    src/usb/usb_mass.c
+    src/usb/usb_storage.c)
+target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
+target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id
+                      pico_usb_reset_interface_headers)
 
 if (FLIPPERMCE)
     target_compile_definitions(flippermce_common PUBLIC "FLIPPER=1")
@@ -154,10 +152,4 @@ if(DEBUG_USB_UART)
     endif()
     target_compile_definitions(flippermce_common PUBLIC -DDEBUG_USB_UART -DMMCE_DEBUG)
     target_compile_definitions(${TARGET_NAME} PRIVATE PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=${DEBUG_STARTUP_DELAY}*1000)
-else()
-    target_compile_definitions(${TARGET_NAME} PRIVATE
-        PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000)
-endif()
-if(NOT FLIPPERMCE_USB_MSC)
-    pico_enable_stdio_usb(${TARGET_NAME} 1)
 endif()

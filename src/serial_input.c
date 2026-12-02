@@ -12,15 +12,13 @@
 #include "hardware/watchdog.h"
 #include "pico/bootrom.h"
 #endif
+#include "device_mode.h"
 #include "gc_cardman.h"
 #include "mmceman/gc_mmceman.h"
 #include "sd.h"
 #include "sdgecko/sdgecko.h"
 #include "sdgecko_mode.h"
 #include "version/version.h"
-#if FLIPPERMCE_USB_MSC
-#include "usb_mass.h"
-#endif
 
 #define LINE_SIZE 96
 #define INPUT_BUDGET 32
@@ -31,13 +29,11 @@ static size_t length;
 static bool overflow;
 static bool last_cr;
 
-#if FLIPPERMCE_USB_MSC
 void serial_input_reset(void) {
     length = 0;
     overflow = false;
     last_cr = false;
 }
-#endif
 
 /* Match GUI-v2's optional `channel <idx>` on card and game selections. */
 static bool optional_channel(char *arg, uint16_t *channel) {
@@ -153,7 +149,7 @@ static void command(char *s) {
     if (!*s)
         return;
 
-    if (sdgecko_mode_active()) {
+    if (device_mode_get() == DEVICE_MODE_SDGECKO) {
         /* No memory card state in this mode */
         if (!strcmp(s, "help")) {
             puts("SDGecko Mode: help | version | status | set mode gc (back to memory card mode)");
@@ -172,7 +168,7 @@ static void command(char *s) {
                        (unsigned long)st.sectors, (unsigned long)st.blocks_read,
                        (unsigned long)st.blocks_written, (unsigned long)st.write_errors);
         } else if (!strcmp(s, "set mode gc")) {
-            puts(sdgecko_mode_request(false) ? "OK switching to memory card mode" : "ERR busy switching");
+            puts(device_mode_request(DEVICE_MODE_MC) ? "OK switching to memory card mode" : "ERR busy switching");
 #if DEBUG_USB_UART
         } else if (!strcmp(s, "reset bl") || !strcmp(s, "blr")) {
             reset_usb_boot(0, 0);
@@ -189,13 +185,11 @@ static void command(char *s) {
         s += 4;
 
     if (!strcmp(s, "help")) {
-#if FLIPPERMCE_USB_MSC
-        if (usb_mass_busy()) {
+        if (device_mode_get() == DEVICE_MODE_USB_STORAGE) {
             puts("help | version | set mode gc (retry failed remount)");
             return;
         }
         puts("set mode mass: expose the microSD over USB until eject");
-#endif
         puts("help | version | status | ls [PATH] | stat PATH");
         puts("card next|prev|NUMBER | channel next|prev|NUMBER | game ID");
         puts("set card NUMBER [channel NUMBER] | set game ID [channel NUMBER]");
@@ -205,16 +199,16 @@ static void command(char *s) {
 #endif
     } else if (!strcmp(s, "version")) {
         printf("FlipperMCE %s (%s)\n", flippermce_version, flippermce_variant);
-#if FLIPPERMCE_USB_MSC
-    } else if (!strcmp(s, "set mode mass")) {
-        puts(usb_mass_request() ? "OK USB storage requested" : "ERR card busy");
-    } else if (!strcmp(s, "set mode gc")) {
-        puts(usb_mass_retry_mount() ? "OK SD remount requested" : "ERR eject the USB drive first");
-    } else if (usb_mass_busy()) {
+    } else if (!strcmp(s, "set mode gc") && device_mode_get() == DEVICE_MODE_USB_STORAGE) {
+        puts(device_mode_request(DEVICE_MODE_MC) ? "OK SD remount requested" : "ERR eject the USB drive first");
+    } else if (device_mode_get() == DEVICE_MODE_USB_STORAGE) {
         puts("ERR USB storage owns the card or is switching modes");
-#endif
+    } else if (!strcmp(s, "set mode mass")) {
+        puts(device_mode_request(DEVICE_MODE_USB_STORAGE) ? "OK USB storage requested" : "ERR card busy");
+    } else if (!strcmp(s, "set mode gc")) {
+        puts("ERR already in memory card mode");
     } else if (!strcmp(s, "set mode sdgecko") || !strcmp(s, "sdg")) {
-        puts(sdgecko_mode_request(true) ? "OK switching to SDGecko Mode" : "ERR card busy");
+        puts(device_mode_request(DEVICE_MODE_SDGECKO) ? "OK switching to SDGecko Mode" : "ERR card busy");
     } else if (!strcmp(s, "status")) {
         if (!gc_mmceman_serial_ready())
             puts("ERR busy or unavailable");

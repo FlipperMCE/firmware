@@ -48,6 +48,10 @@ void sdgecko_task(void);
 /* Core 0: true once the host sent the exit command (cleared by start). */
 bool sdgecko_exit_requested(void);
 
+/* Card presence line low: the device reads as removed until sdgecko_start().
+ * sdgecko_stop() leaves it low again. */
+void sdgecko_report_removed(void);
+
 typedef struct {
     uint32_t sectors;        /* emulated capacity in 512-byte sectors */
     uint32_t blocks_read;

@@ -33,7 +33,6 @@ Developer notes: [memory card unlock](doc/Unlock.md), [EXI interrupt timing](doc
 ## Build Options
 
 - `-DDEBUG_USB_UART=ON`: debug output over the USB serial port, and the `reset bl` / `reset dev` commands.
-- `-DFLIPPERMCE_USB_MSC=OFF`: leave out [USB mass storage](doc/usb.md#usb-mass-storage).
 - `-DFLIPPERMCE_OLED_DMA=OFF`: send OLED frames with blocking transfers instead of DMA.
 
 ## Special Thanks to...

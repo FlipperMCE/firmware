@@ -447,10 +447,10 @@ static void test_exit_handshake(void) {
     mmceman_cmd = 0;
 
     on_spin = expire_idle_exit;
-    assert(!gc_memory_card_try_exit() && memcard_running);
+    assert(!gc_memory_card_exit() && memcard_running);
     assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
     on_spin = accept_idle_exit;
-    assert(gc_memory_card_try_exit() && !memcard_running);
+    assert(gc_memory_card_exit() && !memcard_running);
     assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
 
     memcard_running = true;

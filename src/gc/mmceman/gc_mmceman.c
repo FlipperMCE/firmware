@@ -183,7 +183,7 @@ void gc_mmceman_task(void) {
 
         log(LOG_INFO, "%s Switching card now\n", __func__);
 
-        if (!gc_cardman_close(false)) {
+        if (!gc_cardman_close()) {
             log(LOG_ERROR, "%s: could not persist the current card\n", __func__);
             mmceman_switching_timeout = time_us_64() + 500000;
             gc_memory_card_enter();

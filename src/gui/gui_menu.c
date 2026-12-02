@@ -7,15 +7,11 @@
 #include "input.h"
 #include "oled.h"
 #include "sd.h"
-#include "sdgecko_mode.h"
+#include "device_mode.h"
 #include "settings.h"
 #include "splash.h"
 #include "ui_menu.h"
 #include "version/version.h"
-
-#if FLIPPERMCE_USB_MSC
-#include "usb_mass.h"
-#endif
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 
@@ -26,9 +22,7 @@ static lv_obj_t *reset_splash_lbl;
 static lv_obj_t *mode_lbl;
 /* Memory card only rows, hidden in SDGecko Mode */
 static lv_obj_t *tap_row, *card_settings_row, *usb_storage_row;
-#if FLIPPERMCE_USB_MSC
 static lv_obj_t *usb_storage_lbl;
-#endif
 
 static struct {
     uint8_t value;
@@ -331,20 +325,16 @@ static void evt_tap_action(lv_event_t *event) {
     lv_event_stop_bubbling(event);
 }
 
-#if FLIPPERMCE_USB_MSC
 static void evt_usb_storage(lv_event_t *event) {
-    lv_label_set_text(usb_storage_lbl, usb_mass_request() ? "Wait" : "Busy");
+    lv_label_set_text(usb_storage_lbl, device_mode_request(DEVICE_MODE_USB_STORAGE) ? "Wait" : "Busy");
     lv_event_stop_bubbling(event);
 }
-#endif
 
 static void evt_switch_mode(lv_event_t *event) {
-    const bool sdgecko = (intptr_t)event->user_data != 0;
+    const device_mode_t target = (intptr_t)event->user_data ? DEVICE_MODE_SDGECKO : DEVICE_MODE_MC;
     ui_menu_set_page(menu, NULL);
     ui_menu_set_page(menu, main_page);
-    if (sdgecko == !sdgecko_mode_is_mc())
-        ;                              /* already there (or on the way) */
-    else if (!sdgecko_mode_request(sdgecko))
+    if (target != device_mode_get() && !device_mode_request(target))
         lv_label_set_text(mode_lbl, "Busy");
     lv_event_stop_bubbling(event);
 }
@@ -665,12 +655,10 @@ void gui_menu_create(lv_obj_t *screen) {
         ui_label_create(cont, ">");
         ui_menu_set_load_page_event(menu, cont, display_page);
 
-#if FLIPPERMCE_USB_MSC
         usb_storage_row = cont = ui_menu_cont_create_nav(main_page);
-        ui_label_create_grow(cont, "USB Storage");
+        ui_label_create_grow_scroll(cont, "USB Storage");
         usb_storage_lbl = ui_label_create(cont, "");
         lv_obj_add_event_cb(cont, evt_usb_storage, LV_EVENT_CLICKED, NULL);
-#endif
 
         cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow_scroll(cont, "Info");
@@ -687,8 +675,6 @@ void gui_menu_reset(void) {
     lv_group_focus_obj(lv_obj_get_child(main_page, 0));
 }
 
-#if FLIPPERMCE_USB_MSC
 void gui_menu_set_usb_status(const char *status) {
     lv_label_set_text(usb_storage_lbl, status);
 }
-#endif

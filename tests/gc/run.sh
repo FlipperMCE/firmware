@@ -18,12 +18,12 @@ case "$(uname -s)" in
     *) gc_sections=-Wl,--gc-sections ;;
 esac
 sanitize=${SANITIZE_FLAGS:--fsanitize=address,undefined}
-${CC:-cc} -std=gnu11 -O1 -g $sanitize -DFLIPPERMCE_USB_MSC=1 -ffunction-sections -fdata-sections \
+${CC:-cc} -std=gnu11 -O1 -g $sanitize -ffunction-sections -fdata-sections \
     -I"$tmp" -I"$root/src/gc" -I"$root/src/psram" -I"$root/src" \
     "$root/tests/gc/test_card.c" "$gc_sections" -o "$tmp/test_card"
 "$tmp/test_card"
 
-${CC:-cc} -std=gnu11 -O1 -g $sanitize -DFLIPPERMCE_USB_MSC=1 -ffunction-sections -fdata-sections \
+${CC:-cc} -std=gnu11 -O1 -g $sanitize -ffunction-sections -fdata-sections \
     -I"$tmp" -I"$root/src/gc" -I"$root/src" \
     "$root/tests/gc/test_persistence.c" "$gc_sections" -o "$tmp/test_persistence"
 "$tmp/test_persistence"

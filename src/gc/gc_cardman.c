@@ -200,6 +200,8 @@ static bool try_set_prev_named_card() {
     return ret;
 }
 
+/* A close that failed halfway leaves the card selected without a file: the
+ * next write, or a retried close, opens it again instead of losing data. */
 static void reopen_image(void) {
     if (gc_cardman_fd < 0 && open_path[0])
         gc_cardman_fd = sd_open(open_path, O_RDWR);
@@ -566,7 +568,7 @@ void gc_cardman_open(void) {
 }
 
 /* Core 1 has either exited or is waiting in SET_ACCESS_MODE. */
-bool gc_cardman_close(bool unmount) {
+static bool close_image(bool unmount) {
     if (!unmount && !open_path[0])
         return true;
 
@@ -590,6 +592,18 @@ bool gc_cardman_close(bool unmount) {
 
     open_path[0] = '\0';
     return true;
+}
+
+bool gc_cardman_close(void) {
+    return close_image(false);
+}
+
+bool gc_cardman_release_sd(void) {
+    return close_image(true);
+}
+
+bool gc_cardman_reclaim_sd(void) {
+    return sd_sync_device() && sd_remount();
 }
 
 bool gc_cardman_set_channel(uint16_t chan_num) {
@@ -770,11 +784,11 @@ bool __time_critical_func(gc_cardman_is_sd_mode)(void) {
 
 bool gc_cardman_set_sd_mode(bool sd_mode) {
     if (sd_mode) {
-        if (!gc_cardman_close(true))
+        if (!gc_cardman_release_sd())
             return false;
         cardman_operation = CARDMAN_SD;
     } else {
-        if (!sd_sync_device() || !sd_remount())
+        if (!gc_cardman_reclaim_sd())
             return false;
         needs_update = true;
         cardman_operation = CARDMAN_IDLE;

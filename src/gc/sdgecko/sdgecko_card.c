@@ -668,6 +668,12 @@ static inline void __time_critical_func(core1_step)(void) {
 
 /* ------------------------------------------------------------------- init */
 
+void sdgecko_report_removed(void) {
+    gpio_init(PIN_SENSE);
+    gpio_set_dir(PIN_SENSE, GPIO_OUT);
+    gpio_put(PIN_SENSE, 0);
+}
+
 static void init_hw(void) {
     gpio_set_dir(PIN_GC_SEL, GPIO_IN);
     gpio_set_dir(PIN_GC_CLK, GPIO_IN);
@@ -683,9 +689,7 @@ static void init_hw(void) {
     gpio_put(PIN_GC_INT, 1);
 
     /* Card presence (EXT): asserted once we are ready */
-    gpio_init(PIN_SENSE);
-    gpio_set_dir(PIN_SENSE, GPIO_OUT);
-    gpio_put(PIN_SENSE, 0);
+    sdgecko_report_removed();
 
     reader_offset = (uint)pio_add_program(SDG_PIO_IN, &sdg_reader_program);
     reader_sm = (uint)pio_claim_unused_sm(SDG_PIO_IN, true);
