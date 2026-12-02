@@ -174,10 +174,10 @@ void psram_init(void) {
     SPI_OP(pio_spi_write8_read8_blocking(&spi, read_id, sizeof(read_id), read_id_rsp, sizeof(read_id_rsp)));
 
     if (read_id_rsp[3] != 0x0D || read_id_rsp[4] != 0x5D) {
-        #if !DEBUG_USB_UART
-        fatal("PSRAM ID is not Known Good Die\nexpected 0D 5D got %02X %02X\n\ntry to power-cycle it if PSRAM\nis stuck in the QPI mode",
-            read_id_rsp[3], read_id_rsp[4]);
-        #endif
+        /* Still in QPI mode from before a reset without power loss (flashing,
+         * reboot): it does not answer in SPI mode. Like sd2psXtd, carry on in
+         * QPI mode; psram_run_tests() below catches a PSRAM that is broken. */
+        DPRINTF("PSRAM ID %02X %02X, assuming QPI mode\n", read_id_rsp[3], read_id_rsp[4]);
     }
     else {
         /* switch from SPI to Quad-SPI mode */
