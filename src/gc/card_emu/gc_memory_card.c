@@ -516,11 +516,21 @@ static bool __time_critical_func(mc_block_receive_range)(uint32_t *sector, uint1
     return true;
 }
 
+static void __time_critical_func(mc_block_dma_setup)(void) {
+    dma_channel_set_read_addr(DMA_BLOCK_READ_CHAN, block_buffer, false);
+    dma_channel_set_trans_count(DMA_BLOCK_READ_CHAN, GC_PAGE_SIZE, false);
+    /* TX DMA can finish while bytes are still queued in PIO. Count clocks via RX as well. */
+    dma_channel_set_trans_count(DMA_WAIT_CHAN, GC_PAGE_SIZE, false);
+}
+
 static void __time_critical_func(mc_block_read_ready)(void) {
     while (!gc_mmceman_block_read_result(&block_buffer))
         tight_loop_contents();
-    if (block_buffer)
+    if (block_buffer) {
+        /* IMM readers clock the sector right after the read command */
+        mc_block_dma_setup();
         notify_mce();
+    }
 }
 
 static void __time_critical_func(mc_block_start_read)(void) {
@@ -531,17 +541,39 @@ static void __time_critical_func(mc_block_start_read)(void) {
         mc_block_read_ready();
 }
 
+/* IMM readers clock a ready sector right after 8B 21 00, sooner than the
+ * command can be decoded. Queue it once the third byte started (byte boundary
+ * IRQ 6 cleared after the second byte): the writer then sends it from the
+ * next byte boundary on. Called after 0x8B, before the second byte is read. */
+static bool __time_critical_func(mc_block_queue)(void) {
+    /* Set up already unless memory card commands came in between */
+    if (dma_channel_hw_addr(DMA_BLOCK_READ_CHAN)->read_addr != (uintptr_t)block_buffer)
+        mc_block_dma_setup();
+    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
+           || ((pio0->irq & (1u << 6)) && pio_sm_get_rx_fifo_level(pio0, cmd_reader.sm) < 2)) {
+        if (reset || mc_exit_request == MC_EXIT_NOW)
+            return false;
+    }
+    return start_exi_dma(1u << DMA_BLOCK_READ_CHAN);
+}
+
+/* Another MCE command came instead: drop the queued sector from the writer */
+static void __time_critical_func(mc_block_unqueue)(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    stop_exi_dma(DMA_BLOCK_READ_CHAN, false);
+    pio_sm_clear_fifos(pio0, dat_writer.sm);
+    pio_sm_exec(pio0, dat_writer.sm, pio_encode_out(pio_null, 32));
+    pio_sm_exec(pio0, dat_writer.sm, pio_encode_jmp(dat_writer.offset + dat_writer_wrap_target));
+    restore_interrupts(irq_state);
+}
+
 static void __time_critical_func(mc_block_read)(void) {
     uint8_t _;
     gc_receiveOrNextCmd(&_);
     if (!block_buffer)
         return;
 
-    dma_channel_set_read_addr(DMA_BLOCK_READ_CHAN, block_buffer, false);
-    dma_channel_set_trans_count(DMA_BLOCK_READ_CHAN, GC_PAGE_SIZE, false);
-    /* TX DMA can finish while bytes are still queued in PIO. Count clocks via RX as well. */
-    dma_channel_set_trans_count(DMA_WAIT_CHAN, GC_PAGE_SIZE, false);
-    if (!start_exi_dma((1u << DMA_BLOCK_READ_CHAN) | (1u << DMA_WAIT_CHAN))
+    if (!start_exi_dma(1u << DMA_WAIT_CHAN)
         || !gc_mc_wait_dma(DMA_WAIT_CHAN) || !gc_mc_wait_dma(DMA_BLOCK_READ_CHAN))
         return;
 
@@ -597,7 +629,12 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
 static void __time_critical_func(mc_mce_cmd)(void) {
     uint8_t cmd;
     uint8_t mode;
+    /* A ready sector is fetched with 0x21 next, see mc_block_queue() */
+    if (block_buffer && !mc_block_queue())
+        return;
     gc_receiveOrNextCmd(&cmd);
+    if (block_buffer && cmd != MCE_CMD_BLOCK_READ)
+        mc_block_unqueue();
     switch (cmd) {
         case MCE_GET_DEV_ID:
             mc_get_dev_id();
