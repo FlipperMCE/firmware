@@ -81,6 +81,7 @@ void sdgecko_get_status(sdgecko_status_t *status) {
 }
 device_mode_t device_mode_get(void) { return sim.sdgecko_mode ? DEVICE_MODE_SDGECKO : DEVICE_MODE_MC; }
 bool device_mode_request(device_mode_t mode) { (void)mode; return true; }
+bool sdgecko_mode_running(void) { return sim.sdgecko_mode; }
 
 
 /* Names and images */

@@ -16,8 +16,8 @@
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 
 static lv_obj_t *menu, *main_page, *menu_screen, *option_page;
-static lv_obj_t *lbl_gc_card_restore, *lbl_gc_encoding, *lbl_gc_cardsize, *lbl_gc_game_id;
-static lv_obj_t *auto_off_lbl, *dim_lbl, *contrast_lbl, *lbl_scrn_flip, *tap_lbl;
+static lv_obj_t *lbl_gc_cardsize;
+static lv_obj_t *auto_off_lbl, *dim_lbl, *contrast_lbl;
 static lv_obj_t *reset_splash_lbl;
 static lv_obj_t *mode_lbl;
 /* Memory card only rows, hidden in SDGecko Mode */
@@ -268,41 +268,46 @@ static void evt_go_back(lv_event_t *event) {
     lv_event_stop_bubbling(event);
 }
 
-static void evt_screen_flip(lv_event_t *event) {
-    bool current = settings_get_display_flipped();
-    settings_set_display_flipped(!current);
-    oled_flip(!current);
-    input_flip();
-    lv_label_set_text(lbl_scrn_flip, !current ? "Yes" : "No");
+/* A setting with two values; holding right on its row flips it */
+typedef struct {
+    bool (*get)(void);
+    void (*set)(bool value);
+    const char *on, *off;
+    lv_obj_t *label;
+} toggle_t;
+
+static void evt_toggle(lv_event_t *event) {
+    toggle_t *toggle = event->user_data;
+    bool value = !toggle->get();
+    toggle->set(value);
+    lv_label_set_text(toggle->label, value ? toggle->on : toggle->off);
     lv_event_stop_bubbling(event);
 }
+
+/* The value label at the end of the row, and the row's click */
+static void toggle_attach(lv_obj_t *row, toggle_t *toggle) {
+    toggle->label = ui_label_create(row, toggle->get() ? toggle->on : toggle->off);
+    lv_obj_add_event_cb(row, evt_toggle, LV_EVENT_CLICKED, toggle);
+}
+
+static void set_display_flipped(bool flipped) {
+    settings_set_display_flipped(flipped);
+    oled_flip(flipped);
+    input_flip();
+}
+
+static toggle_t flip_toggle = {settings_get_display_flipped, set_display_flipped, "Yes", "No"};
+static toggle_t card_restore_toggle = {settings_get_gc_card_restore, settings_set_gc_card_restore, "Yes", "No"};
+static toggle_t game_id_toggle = {settings_get_gc_game_id, settings_set_gc_game_id, "Yes", "No"};
+static toggle_t encoding_toggle = {settings_get_gc_encoding, settings_set_gc_encoding, "Japan", "World"};
+static toggle_t tap_toggle = {settings_get_tap_switches_card, settings_set_tap_switches_card, "Card", "Chan"};
+
 static void evt_reset_splash(lv_event_t *event) {
     const char *status = "Busy";
     if (gc_mmceman_storage_idle())
         status = splash_reset_default() ? "Done" : "Failed";
     lv_label_set_text(reset_splash_lbl, status);
     ui_menu_go_back(menu);
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_gc_card_restore(lv_event_t *event) {
-    bool current = settings_get_gc_card_restore();
-    settings_set_gc_card_restore(!current);
-    lv_label_set_text(lbl_gc_card_restore, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_gc_gameid(lv_event_t *event) {
-    bool current = settings_get_gc_game_id();
-    settings_set_gc_game_id(!current);
-    lv_label_set_text(lbl_gc_game_id, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_gc_encoding(lv_event_t *event) {
-    bool current = settings_get_gc_encoding();
-    settings_set_gc_encoding(!current);
-    lv_label_set_text(lbl_gc_encoding, !current ? "Japan" : "World");
     lv_event_stop_bubbling(event);
 }
 
@@ -316,13 +321,6 @@ static void evt_set_gc_cardsize(lv_event_t *event) {
     lv_label_set_text(lbl_gc_cardsize, text);
     ui_set_cardsize();
     ui_menu_go_back(menu);
-}
-
-static void evt_tap_action(lv_event_t *event) {
-    bool card = !settings_get_tap_switches_card();
-    settings_set_tap_switches_card(card);
-    lv_label_set_text(tap_lbl, card ? "Card" : "Chan");
-    lv_event_stop_bubbling(event);
 }
 
 static void evt_usb_storage(lv_event_t *event) {
@@ -543,8 +541,7 @@ void gui_menu_create(lv_obj_t *screen) {
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Flip");
-        lbl_scrn_flip = ui_label_create(cont, settings_get_display_flipped() ? "Yes" : "No");
-        lv_obj_add_event_cb(cont, evt_screen_flip, LV_EVENT_CLICKED, NULL);
+        toggle_attach(cont, &flip_toggle);
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Reset Splash");
@@ -558,13 +555,11 @@ void gui_menu_create(lv_obj_t *screen) {
         cont = ui_menu_cont_create_nav(gc_page);
         lv_obj_set_style_pad_column(cont, 2, 0);
         ui_label_create_grow_scroll(cont, "Card Restore");
-        lbl_gc_card_restore = ui_label_create(cont, settings_get_gc_card_restore() ? "Yes" : "No");
-        lv_obj_add_event_cb(cont, evt_gc_card_restore, LV_EVENT_CLICKED, NULL);
+        toggle_attach(cont, &card_restore_toggle);
 
         cont = ui_menu_cont_create_nav(gc_page);
         ui_label_create_grow_scroll(cont, "Game ID");
-        lbl_gc_game_id = ui_label_create(cont, settings_get_gc_game_id() ? "Yes" : "No");
-        lv_obj_add_event_cb(cont, evt_gc_gameid, LV_EVENT_CLICKED, NULL);
+        toggle_attach(cont, &game_id_toggle);
 
         {
             char text[16];
@@ -579,8 +574,7 @@ void gui_menu_create(lv_obj_t *screen) {
 
         cont = ui_menu_cont_create_nav(gc_page);
         ui_label_create_grow_scroll(cont, "Encoding");
-        lbl_gc_encoding = ui_label_create(cont, settings_get_gc_encoding() ? "Japan" : "World");
-        lv_obj_add_event_cb(cont, evt_gc_encoding, LV_EVENT_CLICKED, NULL);
+        toggle_attach(cont, &encoding_toggle);
     }
 
     /* Info submenu */
@@ -642,8 +636,7 @@ void gui_menu_create(lv_obj_t *screen) {
 
         tap_row = cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Tap action");
-        tap_lbl = ui_label_create(cont, settings_get_tap_switches_card() ? "Card" : "Chan");
-        lv_obj_add_event_cb(cont, evt_tap_action, LV_EVENT_CLICKED, NULL);
+        toggle_attach(cont, &tap_toggle);
 
         card_settings_row = cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Card Settings");

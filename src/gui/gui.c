@@ -36,6 +36,7 @@
 #include "version/version.h"
 #include "sdgecko/sdgecko.h"
 #include "device_mode.h"
+#include "sdgecko_mode.h"
 
 #if LOG_LEVEL_GUI == 0
     #define log(x...)
@@ -78,8 +79,6 @@ static int current_progress;
 static int displayed_progress = -1;
 static bool refresh_gui;
 static bool card_loading;
-/* Screen to return to from the menu and the splash */
-static enum { HOME_MAIN, HOME_MODE_SWITCH, HOME_SDGECKO } home = HOME_MAIN;
 
 #define COLOR_FG lv_color_white()
 #define COLOR_BG lv_color_black()
@@ -305,12 +304,11 @@ static lv_obj_t *ui_label_create_at(lv_obj_t *parent, int x, int y, const char *
     return label;
 }
 
+/* Screen to return to from the menu and the splash */
 static int home_state(void) {
-    switch (home) {
-        case HOME_MODE_SWITCH: return UI_STATE_MODE_SWITCH;
-        case HOME_SDGECKO: return UI_STATE_SDGECKO;
-        default: return UI_STATE_MAIN;
-    }
+    if (device_mode_get() != DEVICE_MODE_SDGECKO)
+        return UI_STATE_MAIN;
+    return sdgecko_mode_running() ? UI_STATE_SDGECKO : UI_STATE_MODE_SWITCH;
 }
 
 /* Game ID cards live in DL-DOL-<id>-<region>: show <id>-<region>. */
@@ -792,23 +790,15 @@ static void create_ui(void) {
 static void update_activity(void) {
     static uint64_t last_update = 0U;
     static bool write_occured = false;
-    static bool visible = false;
     uint64_t time = time_us_64();
 
     write_occured |= (gc_mc_data_interface_write_occured());
 
     if ((time - last_update) > 200 * 1000) {
-        if (write_occured) {
-            if (!visible) {
-                lv_obj_clear_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
-                visible = true;
-            }
+        bool visible = !lv_obj_has_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
+        if (write_occured || visible)
             last_update = time;
-        } else if (visible) {
-            lv_obj_add_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
-            last_update = time;
-            visible = false;
-        }
+        ui_set_visible(g_write_indicator, write_occured);
         write_occured = false;
     }
 }
@@ -868,14 +858,14 @@ void gui_request_refresh(void) {
 }
 
 
+/* The boot splash stays until its timeout; home_state() decides what follows it */
+static void show(int state) {
+    if (ui_state != UI_STATE_SPLASH)
+        ui_state = state;
+}
+
 void gui_do_gc_card_switch(void) {
-    if (home != HOME_MAIN) {
-        /* back from SDGecko Mode */
-        home = HOME_MAIN;
-        gui_menu_set_sdgecko(false);
-        if (ui_state != UI_STATE_SPLASH)
-            ui_state = UI_STATE_SWITCHING;
-    }
+    gui_menu_set_sdgecko(false); /* also when back from SDGecko Mode */
     card_loading = true;
     current_progress = 0;
     displayed_progress = -1;
@@ -886,9 +876,7 @@ void gui_do_gc_card_switch(void) {
 
     gc_cardman_set_progress_cb(reload_card_cb);
 
-    if (ui_state != UI_STATE_SPLASH) {
-        ui_state = UI_STATE_SWITCHING;
-    }
+    show(UI_STATE_SWITCHING);
 }
 
 void gui_activate_sd_mode(void) {
@@ -898,9 +886,7 @@ void gui_activate_sd_mode(void) {
 void gui_sdgecko_switching(void) {
     lv_label_set_text(mode_switch_text, "Please wait");
     oled_update_last_action_time();
-    home = HOME_MODE_SWITCH;
-    if (ui_state != UI_STATE_SPLASH)
-        ui_state = UI_STATE_MODE_SWITCH;
+    show(UI_STATE_MODE_SWITCH);
 }
 
 void gui_sdgecko_error(const char *text) {
@@ -909,21 +895,17 @@ void gui_sdgecko_error(const char *text) {
 }
 
 void gui_sdgecko_refused(void) {
-    home = HOME_MAIN;
     gui_menu_set_sdgecko(false);
     gui_request_refresh();
-    if (ui_state != UI_STATE_SPLASH)
-        ui_state = UI_STATE_MAIN;
+    show(UI_STATE_MAIN);
 }
 
 void gui_sdgecko_activate(void) {
     input_flush();
-    home = HOME_SDGECKO;
     gui_menu_set_sdgecko(true);
     update_sdgecko_screen(true);
     oled_update_last_action_time();
-    if (ui_state != UI_STATE_SPLASH)
-        ui_state = UI_STATE_SDGECKO;
+    show(UI_STATE_SDGECKO);
 }
 
 void gui_usb_storage_activate(void) {
