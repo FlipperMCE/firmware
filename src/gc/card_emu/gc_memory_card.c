@@ -280,7 +280,10 @@ static bool __time_critical_func(exit_at_idle)(void) {
         || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
         return false;
 
-    if (mce_interrupt_pending || (interrupt_enabled && interrupt_pending))
+    /* A pending MMCE INT only clears with the host's next command, and the host
+     * has already seen it (the edge). Waiting for that command would delay a
+     * card switch until the game runs. An unfetched read keeps the block busy. */
+    if (interrupt_enabled && interrupt_pending)
         return false;
 
     critical_section_enter_blocking(&exit_crit);
