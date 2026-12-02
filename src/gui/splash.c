@@ -277,6 +277,7 @@ uint8_t splash_img[(DISPLAY_HEIGHT * DISPLAY_WIDTH / 8) + 8] = {
 };
 
 bool splash_game_image_available = false;
+bool custom_boot_splash_available = false;
 
 
 #define SPLASH_PROGRAM_SIZE \
@@ -320,7 +321,8 @@ void splash_init(void) {
         free(buf);
     }
 
-    if (stored[sizeof(splash_img)] == 0x00)
+    custom_boot_splash_available = stored[sizeof(splash_img)] == 0x00;
+    if (custom_boot_splash_available)
         memcpy(splash_img, stored, sizeof(splash_img));
 }
 

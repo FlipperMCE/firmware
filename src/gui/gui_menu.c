@@ -620,7 +620,7 @@ void gui_menu_create(lv_obj_t *screen) {
     /* Mode: memory card or SD Gecko */
     lv_obj_t *sdgecko_warn_page = ui_menu_subpage_create(menu, "SD Gecko?");
     {
-        static const char *const lines[] = {"GameCube gets", "raw access to the", "microSD. Card", "emulation stops."};
+        static const char *const lines[] = {"Raw microSD for", "the GameCube.", "Card emulation", "stops."};
         for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
             cont = ui_menu_cont_create(sdgecko_warn_page);
             ui_label_create(cont, lines[i]);

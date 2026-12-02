@@ -33,6 +33,7 @@
 #include "ui_theme_mono.h"
 
 #include "splash.h"
+#include "version/version.h"
 #include "sdgecko/sdgecko.h"
 #if FLIPPERMCE_USB_MSC
 #include "usb_mass.h"
@@ -52,9 +53,11 @@ static lv_obj_t *g_navbar, *g_write_indicator;
 static lv_obj_t *g_progress_heading, *g_progress_track, *g_progress_bar, *g_progress_pct, *g_progress_text;
 
 static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu, *scr_sd_mode;
+static lv_obj_t *splash_version;
 static lv_obj_t *scr_mode_switch, *mode_switch_text;
 static lv_obj_t *scr_sdgecko, *sdgecko_size_lbl, *sdgecko_read_lbl, *sdgecko_write_lbl, *sdgecko_err_lbl;
-static lv_obj_t *main_capacity;
+static lv_obj_t *sdgecko_read_indicator, *sdgecko_write_indicator;
+static lv_obj_t *main_capacity, *main_encoding;
 static lv_style_t style_inv, src_main_label_style;
 static lv_anim_t src_main_animation_template;
 static lv_obj_t *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl;
@@ -130,12 +133,19 @@ static const lv_font_t number_font = {
     .fallback = LV_FONT_DEFAULT,
 };
 
-/* Private-use glyphs from the GUI-v2 card status header. */
+/* Private-use glyphs from the GUI-v2 card status header, plus the card
+ * encoding (Western / Japanese) and the SD Gecko card. */
 #define ICON_CARD_OK  "\xee\x80\x80"
 #define ICON_CARD_ERR "\xee\x80\x81"
+#define ICON_ENC_W    "\xee\x80\x82"
+#define ICON_ENC_J    "\xee\x80\x83"
+#define ICON_SD       "\xee\x80\x84"
 static const uint8_t card_status_bitmaps[][15] = {
     {0xff, 0xfc, 0xfe, 0x1f, 0xff, 0xff, 0xe0, 0x1b, 0xf6, 0xfd, 0xbf, 0x60, 0x1f, 0xfd, 0xfe},
     {0xff, 0xff, 0xff, 0x3f, 0xcf, 0xf3, 0xfc, 0xff, 0x3f, 0xff, 0xf3, 0xfc, 0xff, 0xfd, 0xfe},
+    {0x7f, 0xbf, 0xfd, 0xef, 0x7b, 0xde, 0xf7, 0xbd, 0x2f, 0x4b, 0xcc, 0xf7, 0xbf, 0xfd, 0xfe},
+    {0x7f, 0xbf, 0xff, 0x0f, 0xf7, 0xfd, 0xff, 0x7f, 0xdf, 0x77, 0xdd, 0xf8, 0xff, 0xfd, 0xfe},
+    {0xfe, 0x2a, 0xca, 0xba, 0xaf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd, 0xfe},
 };
 
 static const uint8_t *status_bitmap(const lv_font_t *font, uint32_t c) {
@@ -164,6 +174,111 @@ static const lv_font_t status_font = {
     .line_height = STATUS_ICON_HEIGHT,
     .base_line = 2,
     .fallback = LV_FONT_DEFAULT,
+};
+
+/* 3x5 pixel font for the boot splash version string. Lowercase letters render as
+ * capitals; each glyph is 15 packed bits, top-left pixel in bit 7 of the first byte. */
+static const struct {
+    char c;
+    uint8_t bitmap[2];
+} tiny_glyphs[] = {
+    {'0', {0xf6, 0xde}}, /* ### #.# #.# #.# ### */
+    {'1', {0x59, 0x2e}}, /* .#. ##. .#. .#. ### */
+    {'2', {0xe7, 0xce}}, /* ### ..# ### #.. ### */
+    {'3', {0xe5, 0x9e}}, /* ### ..# .## ..# ### */
+    {'4', {0xb7, 0x92}}, /* #.# #.# ### ..# ..# */
+    {'5', {0xf3, 0x9e}}, /* ### #.. ### ..# ### */
+    {'6', {0xf3, 0xde}}, /* ### #.. ### #.# ### */
+    {'7', {0xe4, 0xa4}}, /* ### ..# ..# .#. .#. */
+    {'8', {0xf7, 0xde}}, /* ### #.# ### #.# ### */
+    {'9', {0xf7, 0x9e}}, /* ### #.# ### ..# ### */
+    {'A', {0x57, 0xda}}, /* .#. #.# ### #.# #.# */
+    {'B', {0xd7, 0x5c}}, /* ##. #.# ##. #.# ##. */
+    {'C', {0x72, 0x46}}, /* .## #.. #.. #.. .## */
+    {'D', {0xd6, 0xdc}}, /* ##. #.# #.# #.# ##. */
+    {'E', {0xf3, 0x4e}}, /* ### #.. ##. #.. ### */
+    {'F', {0xf3, 0x48}}, /* ### #.. ##. #.. #.. */
+    {'G', {0x72, 0xd6}}, /* .## #.. #.# #.# .## */
+    {'H', {0xb7, 0xda}}, /* #.# #.# ### #.# #.# */
+    {'I', {0xe9, 0x2e}}, /* ### .#. .#. .#. ### */
+    {'J', {0x24, 0xd4}}, /* ..# ..# ..# #.# .#. */
+    {'K', {0xb7, 0x5a}}, /* #.# #.# ##. #.# #.# */
+    {'L', {0x92, 0x4e}}, /* #.. #.. #.. #.. ### */
+    {'M', {0xbf, 0xda}}, /* #.# ### ### #.# #.# */
+    {'N', {0xd6, 0xda}}, /* ##. #.# #.# #.# #.# */
+    {'O', {0x56, 0xd4}}, /* .#. #.# #.# #.# .#. */
+    {'P', {0xd7, 0x48}}, /* ##. #.# ##. #.. #.. */
+    {'Q', {0x56, 0xe6}}, /* .#. #.# #.# ##. .## */
+    {'R', {0xd7, 0x5a}}, /* ##. #.# ##. #.# #.# */
+    {'S', {0x71, 0x1c}}, /* .## #.. .#. ..# ##. */
+    {'T', {0xe9, 0x24}}, /* ### .#. .#. .#. .#. */
+    {'U', {0xb6, 0xde}}, /* #.# #.# #.# #.# ### */
+    {'V', {0xb6, 0xd4}}, /* #.# #.# #.# #.# .#. */
+    {'W', {0xb7, 0xfa}}, /* #.# #.# ### ### #.# */
+    {'X', {0xb5, 0x5a}}, /* #.# #.# .#. #.# #.# */
+    {'Y', {0xb5, 0x24}}, /* #.# #.# .#. .#. .#. */
+    {'Z', {0xe5, 0x4e}}, /* ### ..# .#. #.. ### */
+    {'.', {0x00, 0x04}}, /* ... ... ... ... .#. */
+    {'-', {0x03, 0x80}}, /* ... ... ### ... ... */
+    {'_', {0x00, 0x0e}}, /* ... ... ... ... ### */
+    {'+', {0x0b, 0xa0}}, /* ... .#. ### .#. ... */
+    {'/', {0x25, 0x48}}, /* ..# ..# .#. #.. #.. */
+};
+
+static const uint8_t *tiny_bitmap(const lv_font_t *font, uint32_t c) {
+    (void)font;
+    if (c >= 'a' && c <= 'z')
+        c -= 'a' - 'A';
+    for (size_t i = 0; i < ARRAY_SIZE(tiny_glyphs); ++i)
+        if ((uint32_t)tiny_glyphs[i].c == c)
+            return tiny_glyphs[i].bitmap;
+    return NULL;
+}
+
+static bool tiny_metrics(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint32_t c, uint32_t next) {
+    (void)next;
+    if (c == ' ') {
+        *dsc = (lv_font_glyph_dsc_t){.adv_w = 3};
+        return true;
+    }
+    if (!tiny_bitmap(font, c))
+        return false;
+    *dsc = (lv_font_glyph_dsc_t){.adv_w = 4, .box_w = 3, .box_h = 5, .bpp = 1};
+    return true;
+}
+
+static const lv_font_t tiny_font = {
+    .get_glyph_dsc = tiny_metrics,
+    .get_glyph_bitmap = tiny_bitmap,
+    .line_height = 5,
+};
+
+enum { GC_ICON_HEIGHT = 14 };
+/* GameCube mark: a cube cut into a G around a small cube. */
+static const uint8_t gc_icon[] = {
+    0x00, 0x00, 0x00, 0x00,    /* transparent */
+    0xff, 0xff, 0xff, 0xff,    /* white */
+    0x07, 0x00,
+    0x1f, 0xc0,
+    0x78, 0xf0,
+    0x72, 0x60,
+    0x87, 0x08,
+    0xcf, 0x98,
+    0xd7, 0x78,
+    0xda, 0xf8,
+    0xdd, 0xd8,
+    0xcd, 0x98,
+    0xe0, 0x38,
+    0x78, 0xf0,
+    0x1d, 0xc0,
+    0x05, 0x00,
+};
+static const lv_img_dsc_t gc_icon_dsc = {
+    .header.w = 13,
+    .header.h = GC_ICON_HEIGHT,
+    .header.cf = LV_IMG_CF_INDEXED_1BIT,
+    .data_size = sizeof(gc_icon),
+    .data = gc_icon,
 };
 
 static void ui_goto_screen(lv_obj_t *scr) {
@@ -202,12 +317,24 @@ static int home_state(void) {
     }
 }
 
+/* Game ID cards live in DL-DOL-<id>-<region>: show <id>-<region>. */
+static const char *card_display_name(const char *folder) {
+    static const char prefix[] = "DL-DOL-";
+    if (strncmp(folder, prefix, sizeof(prefix) - 1) == 0 && folder[sizeof(prefix) - 1])
+        return folder + sizeof(prefix) - 1;
+    return folder;
+}
+
 static void update_main_capacity(void) {
     unsigned blocks = gc_cardman_size_to_blocks(gc_cardman_get_card_size());
-    if (!blocks)
+    if (!blocks) {
         lv_label_set_text_static(main_capacity, ICON_CARD_ERR "--");
-    else
-        lv_label_set_text_fmt(main_capacity, ICON_CARD_OK "%u %c", blocks, gc_cardman_get_card_enc() ? 'J' : 'W');
+        lv_obj_add_flag(main_encoding, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_label_set_text_fmt(main_capacity, ICON_CARD_OK "%u", blocks);
+        lv_label_set_text_static(main_encoding, gc_cardman_get_card_enc() ? ICON_ENC_J : ICON_ENC_W);
+        lv_obj_clear_flag(main_encoding, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void update_bar(void) {
@@ -365,43 +492,28 @@ static lv_obj_t *ui_panel_label(lv_obj_t *panel, lv_coord_t y, const char *text)
     return label;
 }
 
-static void create_main_screen(void) {
-    enum { GC_ICON_HEIGHT = 13 };
-    /* Solid GameCube mark with an open corner and one-pixel cube seams. */
-    static const uint8_t gc_icon[] = {
-        0x00, 0x00, 0x00, 0x00,    /* transparent */
-        0xff, 0xff, 0xff, 0xff,    /* white */
-        0x02, 0x00,
-        0x0f, 0x80,
-        0x3d, 0xc0,
-        0x70, 0x60,
-        0xc7, 0x08,
-        0xcf, 0xb8,
-        0xd7, 0x78,
-        0xda, 0xd8,
-        0xdd, 0x98,
-        0xe5, 0x38,
-        0x78, 0xf0,
-        0x1d, 0xc0,
-        0x05, 0x00,
-    };
-    static const lv_img_dsc_t gc_icon_dsc = {
-        .header.w = 13,
-        .header.h = GC_ICON_HEIGHT,
-        .header.cf = LV_IMG_CF_INDEXED_1BIT,
-        .data_size = sizeof(gc_icon),
-        .data = gc_icon,
-    };
+/* Status text left, GameCube mark right, and a status glyph next to the mark. */
+static void ui_header(lv_obj_t *scr, lv_obj_t **status, lv_obj_t **badge) {
+    *status = ui_label_create_at(scr, 3, (MAIN_HEADER_HEIGHT - STATUS_ICON_HEIGHT) / 2, "");
+    lv_obj_set_style_text_font(*status, &status_font, 0);
 
-    scr_main = ui_scr_create();
-    lv_obj_add_event_cb(scr_main, evt_scr_main, LV_EVENT_ALL, NULL);
-    main_capacity = ui_label_create_at(scr_main, 3, (MAIN_HEADER_HEIGHT - STATUS_ICON_HEIGHT) / 2, "");
-    lv_obj_set_style_text_font(main_capacity, &status_font, 0);
-    update_main_capacity();
-
-    lv_obj_t *icon = lv_img_create(scr_main);
+    lv_obj_t *icon = lv_img_create(scr);
     lv_img_set_src(icon, &gc_icon_dsc);
     lv_obj_align(icon, LV_ALIGN_TOP_RIGHT, -2, (MAIN_HEADER_HEIGHT - GC_ICON_HEIGHT) / 2);
+
+    if (badge) {
+        /* The glyph's advance leaves the gap to the mark */
+        *badge = ui_label_create(scr, ICON_ENC_W);
+        lv_obj_set_style_text_font(*badge, &status_font, 0);
+        lv_obj_align_to(*badge, icon, LV_ALIGN_OUT_LEFT_MID, 0, 0);
+    }
+}
+
+static void create_main_screen(void) {
+    scr_main = ui_scr_create();
+    lv_obj_add_event_cb(scr_main, evt_scr_main, LV_EVENT_ALL, NULL);
+    ui_header(scr_main, &main_capacity, &main_encoding);
+    update_main_capacity();
 
     lv_obj_t *card = ui_panel(scr_main, 1, MAIN_HEADER_HEIGHT, 85, 28);
     lv_obj_t *channel = ui_panel(scr_main, 88, MAIN_HEADER_HEIGHT, 39, 28);
@@ -459,6 +571,19 @@ static void create_cardswitch_screen(void) {
     lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_CLIP);
 }
 
+/* Tiny text on a background box so it stays readable over any splash image. */
+static void splash_tag_create(lv_obj_t *parent, const char *text, lv_align_t align) {
+    lv_obj_t *label = ui_label_create(parent, text);
+    lv_obj_set_style_text_font(label, &tiny_font, 0);
+    lv_obj_set_style_text_color(label, COLOR_FG, 0);
+    lv_obj_set_style_bg_color(label, COLOR_BG, 0);
+    lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_left(label, 1, 0);
+    lv_obj_set_style_pad_ver(label, 1, 0);
+    /* Stay inside the screen: the display wraps pixels past the right edge */
+    lv_obj_align(label, align, align == LV_ALIGN_BOTTOM_RIGHT ? -1 : 0, -1);
+}
+
 static void create_splash(void) {
     // Create the splash screen object
     scr_splash = ui_scr_create();
@@ -480,6 +605,30 @@ static void create_splash(void) {
     lv_obj_center(img);
 
     lv_obj_add_event_cb(scr_splash, evt_scr_main, LV_EVENT_ALL, NULL);
+
+    /* Build info drawn over the boot splash only: the version in the bottom right
+     * ("nightly" for builds without a release tag; left out on a custom splash
+     * image) and a "D" in the bottom left for debug builds. */
+    splash_version = lv_obj_create(scr_splash);
+    lv_obj_remove_style_all(splash_version);
+    lv_obj_set_size(splash_version, LV_PCT(100), LV_PCT(100));
+    lv_obj_clear_flag(splash_version, LV_OBJ_FLAG_SCROLLABLE);
+
+    if (!custom_boot_splash_available)
+        splash_tag_create(splash_version, strcmp(flippermce_version, "None") == 0 ? "nightly" : flippermce_version,
+                          LV_ALIGN_BOTTOM_RIGHT);
+#ifdef DEBUG_USB_UART
+    splash_tag_create(splash_version, "D", LV_ALIGN_BOTTOM_LEFT);
+#endif
+}
+
+/* The splash screen is reused for card images and USB storage; drop the build info
+ * once the boot splash is over. */
+static void remove_splash_version(void) {
+    if (splash_version) {
+        lv_obj_del(splash_version);
+        splash_version = NULL;
+    }
 }
 
 static void create_sd_mode(void) {
@@ -536,15 +685,56 @@ static void evt_scr_sdgecko(lv_event_t *event) {
     }
 }
 
+static lv_obj_t *ui_indicator(lv_obj_t *parent, lv_coord_t x, lv_coord_t y) {
+    lv_obj_t *indicator = lv_obj_create(parent);
+    lv_obj_remove_style_all(indicator);
+    lv_obj_set_pos(indicator, x, y);
+    lv_obj_set_size(indicator, 4, 4);
+    lv_obj_set_style_bg_color(indicator, COLOR_FG, 0);
+    lv_obj_set_style_bg_opa(indicator, LV_OPA_COVER, 0);
+    lv_obj_add_flag(indicator, LV_OBJ_FLAG_HIDDEN);
+    return indicator;
+}
+
+static void ui_set_visible(lv_obj_t *obj, bool visible) {
+    if (visible == lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) {
+        if (visible)
+            lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Same layout as the main screen: header, two panels, a text line, hints. */
 static void create_sdgecko_screen(void) {
     scr_sdgecko = ui_scr_create();
     lv_obj_add_event_cb(scr_sdgecko, evt_scr_sdgecko, LV_EVENT_ALL, NULL);
-    ui_heading(scr_sdgecko, "SD Gecko");
-    sdgecko_size_lbl = ui_label_create_at(scr_sdgecko, 2, 14, "");
-    sdgecko_read_lbl = ui_label_create_at(scr_sdgecko, 2, 24, "");
-    sdgecko_write_lbl = ui_label_create_at(scr_sdgecko, 2, 34, "");
+    ui_header(scr_sdgecko, &sdgecko_size_lbl, NULL);
+
+    lv_obj_t *read = ui_panel(scr_sdgecko, 1, MAIN_HEADER_HEIGHT, 62, 28);
+    lv_obj_t *write = ui_panel(scr_sdgecko, 65, MAIN_HEADER_HEIGHT, 62, 28);
+    ui_panel_label(read, 3, "Read");
+    ui_panel_label(write, 3, "Write");
+    sdgecko_read_lbl = ui_panel_label(read, 14, "");
+    sdgecko_write_lbl = ui_panel_label(write, 14, "");
+    sdgecko_read_indicator = ui_indicator(scr_sdgecko, 56, 18);
+    sdgecko_write_indicator = ui_indicator(scr_sdgecko, 120, 18);
+
     sdgecko_err_lbl = ui_label_create_at(scr_sdgecko, 2, 44, "");
+    lv_label_set_long_mode(sdgecko_err_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_width(sdgecko_err_lbl, DISPLAY_WIDTH - 4);
     ui_label_create_at(scr_sdgecko, 48, 54, "Menu");
+}
+
+/* 512-byte sectors as MB, or GB from 1000 MB on */
+static void ui_label_set_size(lv_obj_t *label, const char *prefix, uint32_t sectors) {
+    const uint32_t mib = sectors / 2048u;
+    if (mib >= 1000u)
+        lv_label_set_text_fmt(label, "%s%lu.%luGB", prefix, (unsigned long)(mib / 1024u),
+                              (unsigned long)(mib % 1024u * 10u / 1024u));
+    else
+        lv_label_set_text_fmt(label, "%s%lu.%luMB", prefix, (unsigned long)mib,
+                              (unsigned long)(sectors % 2048u * 10u / 2048u));
 }
 
 /* Counters change constantly while the GameCube reads; a few updates a
@@ -559,27 +749,22 @@ static void update_sdgecko_screen(bool force) {
 
     sdgecko_status_t st;
     sdgecko_get_status(&st);
-    if (!force && st.blocks_read == shown.blocks_read && st.blocks_written == shown.blocks_written &&
-        st.write_errors == shown.write_errors)
+    const bool reading = st.blocks_read != shown.blocks_read;
+    const bool writing = st.blocks_written != shown.blocks_written;
+    ui_set_visible(sdgecko_read_indicator, reading && !force);
+    ui_set_visible(sdgecko_write_indicator, writing && !force);
+    if (!force && !reading && !writing && st.write_errors == shown.write_errors)
         return;
     if (!force)
         oled_update_last_action_time();
 
-    const uint32_t mib = st.sectors / 2048u;
-    if (mib >= 1024u)
-        lv_label_set_text_fmt(sdgecko_size_lbl, "microSD %lu.%lu GB", (unsigned long)(mib / 1024u),
-                              (unsigned long)(mib % 1024u * 10u / 1024u));
-    else
-        lv_label_set_text_fmt(sdgecko_size_lbl, "microSD %lu MB", (unsigned long)mib);
-    /* 2048 blocks of 512 bytes per MB */
-    lv_label_set_text_fmt(sdgecko_read_lbl, "Read  %lu.%lu MB", (unsigned long)(st.blocks_read / 2048u),
-                          (unsigned long)(st.blocks_read % 2048u * 10u / 2048u));
-    lv_label_set_text_fmt(sdgecko_write_lbl, "Write %lu.%lu MB", (unsigned long)(st.blocks_written / 2048u),
-                          (unsigned long)(st.blocks_written % 2048u * 10u / 2048u));
+    ui_label_set_size(sdgecko_size_lbl, ICON_SD " ", st.sectors);
+    ui_label_set_size(sdgecko_read_lbl, "", st.blocks_read);
+    ui_label_set_size(sdgecko_write_lbl, "", st.blocks_written);
     if (st.write_errors)
-        lv_label_set_text_fmt(sdgecko_err_lbl, "Write errors %lu", (unsigned long)st.write_errors);
+        lv_label_set_text_fmt(sdgecko_err_lbl, "Write errors: %lu", (unsigned long)st.write_errors);
     else
-        lv_label_set_text(sdgecko_err_lbl, "");
+        lv_label_set_text_static(sdgecko_err_lbl, "SD Gecko Mode");
     shown = st;
 }
 
@@ -673,8 +858,8 @@ void gui_init(void) {
         lv_theme_t *th = ui_theme_mono_init(disp, 1, LV_FONT_DEFAULT);
         lv_disp_set_theme(disp, th);
 
-        create_ui();
         splash_init();
+        create_ui();
         time_screen = time_us_64();
 
         refresh_gui = false;
@@ -751,6 +936,7 @@ void gui_activate_usb_storage(void) {
     gui_menu_set_usb_status("");
     input_flush();
     lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
+    remove_splash_version();
     splash_load_usb();
     lv_obj_invalidate(scr_splash);
     ui_state = UI_STATE_USB_STORAGE;
@@ -790,11 +976,13 @@ static void gui_update_state() {
     static uint32_t prev_state = UI_STATE_SPLASH;
     if (prev_state != ui_state) {
         switch (ui_state) {
-            case UI_STATE_SPLASH:
             case UI_STATE_GAME_IMG:
 #if FLIPPERMCE_USB_MSC
             case UI_STATE_USB_STORAGE:
 #endif
+                remove_splash_version();
+                /* fall through */
+            case UI_STATE_SPLASH:
                 ui_goto_screen(scr_splash);
                 break;
             case UI_STATE_MAIN:
@@ -866,7 +1054,7 @@ void gui_task(void) {
 
             switch (cardman_state) {
                 case GC_CM_STATE_NAMED:
-                case GC_CM_STATE_GAMEID: lv_label_set_text(scr_main_idx_lbl, folder_name); break;
+                case GC_CM_STATE_GAMEID: lv_label_set_text(scr_main_idx_lbl, card_display_name(folder_name)); break;
                 case GC_CM_STATE_NORMAL:
                 default:
                     snprintf(card_idx_s, sizeof(card_idx_s), "%d", displayed_card_idx);
