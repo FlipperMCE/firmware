@@ -4,7 +4,6 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "tusb.h"
-#include "device/dcd.h"
 
 static usb_profile_t profile;
 static bool attached;
@@ -70,19 +69,17 @@ void usb_session_disconnect(void) {
     tud_disconnect();
     /* Let the host observe the detach before the descriptors change. */
     sleep_ms(250);
-    /* Drain pending events, close hardware endpoints, then reset class state. */
-    dcd_int_disable(0);
-    tud_task();
-    dcd_edpt_close_all(0);
-    dcd_event_bus_reset(0, TUSB_SPEED_FULL, false);
-    tud_task();
-    dcd_int_enable(0);
+    /* Like sd2psXtd: the next profile starts from a fresh stack. Processing the
+     * old endpoints' pending events here instead (CDC output still in flight)
+     * made the RP2040 driver panic, which froze the device. */
+    tud_deinit(0);
 }
 
 void usb_session_set_profile(usb_profile_t next) {
     if (attached && profile == next) return;
     usb_session_disconnect();
     profile = next;
+    tusb_init();
     tud_connect();
     attached = true;
 }

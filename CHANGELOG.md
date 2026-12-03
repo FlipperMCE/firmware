@@ -18,6 +18,7 @@
 
 - Fixed USB Gecko Mode not being detected by current libogc2 programs while data from the computer was waiting, and `usb_flush()` stopping early.
 - Fixed switching straight between SDGecko Mode and USB Gecko Mode, which showed "Busy".
+- Fixed FlipperMCE freezing when switching into or out of USB Storage or USB Gecko Mode: the USB stack now restarts from scratch for the new device, like sd2psXtd.
 - Fixed formatting and saving from homebrew built with current libogc2 (I/O error): every erase or write now ends with a new card interrupt, even when the console never clears the card status. Card switches by game ID after such writes no longer stay pending ("busy").
 
 - Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
