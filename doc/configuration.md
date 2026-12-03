@@ -57,7 +57,7 @@ Serial=EXAMPLE0
 | Release      | Device release (bcdDevice), default `0x0600`.                |
 | Manufacturer, Product, Serial | USB strings, up to 31 characters each; optional. |
 
-The values above are placeholders. Use the IDs your tools and drivers expect; you are responsible for them. The file is read when FlipperMCE starts.
+The `[FTDI]` line is optional. The values above are placeholders. Use the IDs your tools and drivers expect; you are responsible for them. The file is read when FlipperMCE starts.
 
 *Note: Make sure there is an empty line at the end of the ini file.*
 

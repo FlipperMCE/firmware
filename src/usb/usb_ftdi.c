@@ -49,7 +49,8 @@ static struct {
 
 static int parse(void *user, const char *section, const char *name, const char *value) {
     (void)user;
-    if (strcasecmp(section, "FTDI") != 0)
+    /* The keys may stand in an [FTDI] section or at the top of the file */
+    if (section[0] && strcasecmp(section, "FTDI") != 0)
         return 1;
     static const char *const ids[] = {"VID", "PID", "Release"};
     static const char *const strings[] = {"Manufacturer", "Product", "Serial"};
