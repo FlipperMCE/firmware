@@ -34,13 +34,22 @@ static bool enter(device_mode_t target) {
     }
 }
 
+static bool is_gecko(device_mode_t m) {
+    return m == DEVICE_MODE_SDGECKO || m == DEVICE_MODE_USBGECKO;
+}
+
 bool device_mode_request(device_mode_t target) {
     if (target == DEVICE_MODE_MC)
         return leave();
 
+    if (is_gecko(mode) && is_gecko(target)) {
+        /* Straight from one gecko mode to the other: no card involved */
+        if (target == mode || !gecko_mode_enter(target))
+            return false;
     /* The card and any MMCE operation have to be at rest first */
-    if (mode != DEVICE_MODE_MC || !gc_mmceman_storage_idle() || !enter(target))
+    } else if (mode != DEVICE_MODE_MC || !gc_mmceman_storage_idle() || !enter(target)) {
         return false;
+    }
     mode = target;
     return true;
 }

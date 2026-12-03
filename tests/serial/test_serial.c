@@ -76,6 +76,16 @@ int main(void) {
     requested = DEVICE_MODE_USBGECKO;
     run("card next\nstatus\nset mode gc\n");
     assert(calls == 6 && requested == DEVICE_MODE_MC);
+
+    /* Straight from one gecko mode to the other, not into the same one */
+    run("sdg\n");
+    assert(requested == DEVICE_MODE_SDGECKO);
+    mode = DEVICE_MODE_SDGECKO;
+    requested = DEVICE_MODE_MC;
+    run("sdg\n");
+    assert(requested == DEVICE_MODE_MC);
+    run("ugk\n");
+    assert(requested == DEVICE_MODE_USBGECKO);
     puts("CDC command tests passed");
     return 0;
 }

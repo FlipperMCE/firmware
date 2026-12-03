@@ -219,11 +219,19 @@ static void cmd_mode_mass(char *arg) {
 
 static void cmd_mode_sdgecko(char *arg) {
     (void)arg;
+    if (device_mode_get() == DEVICE_MODE_SDGECKO) {
+        puts("ERR already in SDGecko Mode");
+        return;
+    }
     puts(device_mode_request(DEVICE_MODE_SDGECKO) ? "OK switching to SDGecko Mode" : "ERR card busy");
 }
 
 static void cmd_mode_usbgecko(char *arg) {
     (void)arg;
+    if (device_mode_get() == DEVICE_MODE_USBGECKO) {
+        puts("ERR already in USB Gecko Mode");
+        return;
+    }
     puts(device_mode_request(DEVICE_MODE_USBGECKO) ? "OK switching to USB Gecko Mode" : "ERR card busy");
 }
 
@@ -288,8 +296,8 @@ static const struct {
     {"status",           IN_MC | IN_GECKO,   cmd_status},
     {"set mode gc",      IN_ALL,             cmd_mode_gc},
     {"set mode mass",    IN_MC,              cmd_mode_mass},
-    {"set mode sdgecko", IN_MC,              cmd_mode_sdgecko},
-    {"set mode usbgecko", IN_MC,             cmd_mode_usbgecko},
+    {"set mode sdgecko", IN_MC | IN_GECKO,   cmd_mode_sdgecko},
+    {"set mode usbgecko", IN_MC | IN_GECKO,  cmd_mode_usbgecko},
     {"card ",            IN_MC,              cmd_card},
     {"channel ",         IN_MC,              cmd_channel},
     {"game ",            IN_MC,              cmd_game},

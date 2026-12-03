@@ -64,6 +64,7 @@ static const backend_t *backend;
 static device_mode_t target;
 static uint64_t since;          /* start of the current state */
 static bool leave_requested;
+static device_mode_t leave_to;  /* memory card, or the other gecko mode */
 
 static const backend_t *backend_for(device_mode_t mode) {
     return mode == DEVICE_MODE_USBGECKO ? &usb_backend : &sd_backend;
@@ -119,6 +120,14 @@ void gecko_mode_boot(void) {
 }
 
 bool gecko_mode_enter(device_mode_t mode) {
+    if (state == GECKO_RUNNING) {
+        /* From the other gecko mode: stop it, then start this one */
+        leave_to = mode;
+        leave_requested = true;
+        return true;
+    }
+    if (state != MC_RUNNING)
+        return false;
     target = mode;
     backend = backend_for(mode);
     gui_mode_switching();
@@ -129,6 +138,7 @@ bool gecko_mode_enter(device_mode_t mode) {
 bool gecko_mode_leave(void) {
     if (state != GECKO_RUNNING)
         return false;
+    leave_to = DEVICE_MODE_MC;
     leave_requested = true;
     return true;
 }
@@ -169,12 +179,20 @@ void gecko_mode_task(void) {
         case GECKO_RUNNING:
             backend->task();
             if (leave_requested || backend->exit_requested()) {
+                const bool other_gecko = leave_requested && leave_to != DEVICE_MODE_MC;
                 printf(leave_requested ? "%s: leaving\n" : "%s: exit command from the GameCube\n",
                        backend->name);
                 gui_mode_switching();
                 backend->stop(); /* device reads as removed from here */
                 start_removal();
-                state = LEAVE_REMOUNT;
+                if (other_gecko) {
+                    /* Filesystem stays unmounted; the other mode starts after the removal */
+                    target = leave_to;
+                    backend = backend_for(target);
+                    state = ENTER_WAIT;
+                } else {
+                    state = LEAVE_REMOUNT;
+                }
             }
             break;
         case LEAVE_REMOUNT:

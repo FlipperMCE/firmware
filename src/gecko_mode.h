@@ -21,8 +21,8 @@
 void gecko_mode_boot(void);
 
 /* For device_mode: start the switch into a gecko mode (DEVICE_MODE_SDGECKO,
- * DEVICE_MODE_USBGECKO), or back out of it. False if leaving cannot start
- * now (still switching). */
+ * DEVICE_MODE_USBGECKO), also straight from the other gecko mode, or back
+ * out of it. False if the switch cannot start now (still switching). */
 bool gecko_mode_enter(device_mode_t target);
 bool gecko_mode_leave(void);
 
