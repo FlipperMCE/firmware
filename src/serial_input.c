@@ -122,7 +122,7 @@ static void inspect_path(const char *path, bool list) {
         if (sd_is_dir(fd))
             puts("Directory");
         else
-            printf("File: %" PRIu64 " bytes\n", sd_filesize64(fd));
+            printf("File: %llu bytes\n", sd_filesize64(fd));
     } else if (!sd_is_dir(fd)) {
         puts("ERR path is not a directory");
     } else {
@@ -135,7 +135,7 @@ static void inspect_path(const char *path, bool list) {
             if (sd_is_dir(entry))
                 printf("D %s\n", name);
             else
-                printf("F %" PRIu64 " %s\n", sd_filesize64(entry), name);
+                printf("F %llu %s\n", sd_filesize64(entry), name);
             sd_close(entry);
             if (count + 1 == LS_LIMIT)
                 puts("Listing limited to 16 entries");
