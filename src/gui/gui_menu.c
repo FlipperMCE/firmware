@@ -1,4 +1,7 @@
 #include "gui_menu.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#endif
 
 #include <stdio.h>
 
@@ -354,12 +357,13 @@ static const char *mode_name(device_mode_t mode) {
     switch (mode) {
         case DEVICE_MODE_SDGECKO: return "SD Gecko";
         case DEVICE_MODE_USBGECKO: return "USB Gecko";
+        case DEVICE_MODE_USBGECKO_FTDI: return "USB FTDI";
         default: return "Card";
     }
 }
 
 void gui_menu_set_mode(device_mode_t mode) {
-    const bool card = mode != DEVICE_MODE_SDGECKO && mode != DEVICE_MODE_USBGECKO;
+    const bool card = !device_mode_is_gecko(mode);
     lv_label_set_text(mode_lbl, mode_name(mode));
     set_row_visible(tap_row, card);
     set_row_visible(card_settings_row, card);
@@ -646,6 +650,17 @@ void gui_menu_create(lv_obj_t *screen) {
         cont = ui_menu_cont_create_nav(mode_page);
         ui_label_create_grow(cont, "USB Gecko");
         ui_menu_set_load_page_event(menu, cont, usbgecko_warn_page);
+#if USBGECKO_FTDI
+        /* Only with the user's descriptor file (usb_ftdi.h) */
+        if (usb_ftdi_available()) {
+            static const char *const ftdi_lines[] = {"USB Gecko as", "FTDI device.", "Card emulation", "stops."};
+            lv_obj_t *ftdi_warn_page = create_mode_warning("USB FTDI?", ftdi_lines, ARRAY_SIZE(ftdi_lines),
+                                                           DEVICE_MODE_USBGECKO_FTDI);
+            cont = ui_menu_cont_create_nav(mode_page);
+            ui_label_create_grow(cont, "USB Gecko FTDI");
+            ui_menu_set_load_page_event(menu, cont, ftdi_warn_page);
+        }
+#endif
     }
 
     /* Main menu */

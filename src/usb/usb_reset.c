@@ -7,6 +7,10 @@
 #include "pico/bootrom.h"
 #include "pico/usb_reset_interface.h"
 #include "tusb.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi_tusb.h"
+#include "usb_session.h"
+#endif
 
 static uint8_t reset_interface = 0xff;
 
@@ -54,20 +58,32 @@ static bool reset_driver_xfer(uint8_t rhport, uint8_t ep_addr, xfer_result_t res
     return false;
 }
 
-static usbd_class_driver_t const reset_driver = {
-    .name = "RESET",
-    .init = reset_driver_init,
-    .reset = reset_driver_reset,
-    .open = reset_driver_open,
-    .control_xfer_cb = reset_driver_control,
-    .xfer_cb = reset_driver_xfer,
-    .sof = NULL,
+static usbd_class_driver_t const drivers[] = {
+    {
+        .name = "RESET",
+        .init = reset_driver_init,
+        .reset = reset_driver_reset,
+        .open = reset_driver_open,
+        .control_xfer_cb = reset_driver_control,
+        .xfer_cb = reset_driver_xfer,
+        .sof = NULL,
+    },
+#if USBGECKO_FTDI
+    USB_FTDI_DRIVER,
+#endif
 };
 
 usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
-    *driver_count = 1;
-    return &reset_driver;
+    *driver_count = sizeof(drivers) / sizeof(drivers[0]);
+    return drivers;
 }
+
+#if USBGECKO_FTDI
+/* TinyUSB hands every vendor request here; FTDI drivers address the device */
+bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request) {
+    return usb_session_profile() == USB_PROFILE_GECKO_FTDI && usb_ftdi_control(rhport, stage, request);
+}
+#endif
 
 void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *coding) {
     /* Only on the command port: USB Gecko tools may pick any rate */

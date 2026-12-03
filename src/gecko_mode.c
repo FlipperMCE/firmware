@@ -10,6 +10,9 @@
 #include "settings.h"
 #include "usb_gecko.h"
 #include "usb_session.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#endif
 #include "usbgecko/usbgecko.h"
 
 #include "pico/time.h"
@@ -28,11 +31,15 @@ typedef struct {
     void (*report_removed)(void);
 } backend_t;
 
-static bool usb_start(void) {
+static void usb_start_profile(usb_profile_t profile) {
     usb_gecko_reset();
     usbgecko_start();
     serial_input_reset();
-    usb_session_set_profile(USB_PROFILE_GECKO);
+    usb_session_set_profile(profile);
+}
+
+static bool usb_start(void) {
+    usb_start_profile(USB_PROFILE_GECKO);
     return true;
 }
 
@@ -60,6 +67,27 @@ static enum {
     LEAVE_WAIT,
 } state;
 
+#if USBGECKO_FTDI
+static bool ftdi_start(void) {
+    usb_start_profile(USB_PROFILE_GECKO_FTDI);
+    return true;
+}
+
+static const backend_t ftdi_backend = {
+    "USB Gecko Mode (FTDI)", ftdi_start, usb_stop, usb_gecko_task,
+    usbgecko_exit_requested, usbgecko_report_removed,
+};
+#endif
+
+/* The FTDI variant needs the user's descriptor file (usb_ftdi.h) */
+static bool available(device_mode_t mode) {
+#if USBGECKO_FTDI
+    if (mode == DEVICE_MODE_USBGECKO_FTDI)
+        return usb_ftdi_available();
+#endif
+    return device_mode_is_gecko(mode) && mode != DEVICE_MODE_USBGECKO_FTDI;
+}
+
 static const backend_t *backend;
 static device_mode_t target;
 static uint64_t since;          /* start of the current state */
@@ -67,6 +95,10 @@ static bool leave_requested;
 static device_mode_t leave_to;  /* memory card, or the other gecko mode */
 
 static const backend_t *backend_for(device_mode_t mode) {
+#if USBGECKO_FTDI
+    if (mode == DEVICE_MODE_USBGECKO_FTDI)
+        return &ftdi_backend;
+#endif
     return mode == DEVICE_MODE_USBGECKO ? &usb_backend : &sd_backend;
 }
 
@@ -102,7 +134,9 @@ static void start_gecko(void) {
 
 void gecko_mode_boot(void) {
     target = settings_get_start_mode();
-    if (target != DEVICE_MODE_SDGECKO && target != DEVICE_MODE_USBGECKO) {
+    if (target == DEVICE_MODE_USBGECKO_FTDI && !available(target))
+        target = DEVICE_MODE_USBGECKO; /* descriptor file gone, or built without */
+    if (!device_mode_is_gecko(target)) {
         gc_start();
         return;
     }
@@ -120,6 +154,8 @@ void gecko_mode_boot(void) {
 }
 
 bool gecko_mode_enter(device_mode_t mode) {
+    if (!available(mode))
+        return false;
     if (state == GECKO_RUNNING) {
         /* From the other gecko mode: stop it, then start this one */
         leave_to = mode;

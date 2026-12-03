@@ -15,6 +15,10 @@ add_compile_options(-Wall -Wextra -Wconversion)
 
 option(FLIPPERMCE_OLED_DMA   "Use DMA transfers for OLED frames" ON)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
+option(FLIPPERMCE_USBGECKO_FTDI "USB Gecko Mode as an FTDI device, with USB IDs from the microSD" OFF)
+if (FLIPPERMCE_USBGECKO_FTDI)
+    add_compile_definitions(USBGECKO_FTDI=1)
+endif()
 
 # variants
 include(misc/variants.cmake)
@@ -132,6 +136,10 @@ target_sources(${TARGET_NAME} PRIVATE
     src/usb/usb_mass.c
     src/usb/usb_gecko.c
     src/usb/usb_storage.c)
+if (FLIPPERMCE_USBGECKO_FTDI)
+    target_sources(${TARGET_NAME} PRIVATE src/usb/usb_ftdi.c)
+    target_link_libraries(${TARGET_NAME} PRIVATE inih)
+endif()
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
 target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id
                       pico_usb_reset_interface_headers)

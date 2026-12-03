@@ -15,6 +15,7 @@ typedef struct {
 /* USB Gecko Mode */
 typedef struct {
     uint8_t to_gc[4096], from_gc[4096]; /* usbgecko.c rings */
+    uint8_t ftdi_in[512], ftdi_out[512]; /* usb_ftdi.c packets */
 } bigmem_usbgecko_t;
 
 /*

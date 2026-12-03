@@ -333,6 +333,7 @@ device_mode_t settings_get_start_mode(void) {
     switch (settings.sys_flags & SETTINGS_SYS_FLAGS_START_MODE) {
         case SETTINGS_SYS_FLAGS_SDGECKO: return DEVICE_MODE_SDGECKO;
         case SETTINGS_SYS_FLAGS_USBGECKO: return DEVICE_MODE_USBGECKO;
+        case SETTINGS_SYS_FLAGS_START_MODE: return DEVICE_MODE_USBGECKO_FTDI; /* both bits */
         default: return DEVICE_MODE_MC;
     }
 }
@@ -343,6 +344,8 @@ void settings_set_start_mode(device_mode_t mode) {
         flags = SETTINGS_SYS_FLAGS_SDGECKO;
     else if (mode == DEVICE_MODE_USBGECKO)
         flags = SETTINGS_SYS_FLAGS_USBGECKO;
+    else if (mode == DEVICE_MODE_USBGECKO_FTDI)
+        flags = SETTINGS_SYS_FLAGS_START_MODE;
     if ((settings.sys_flags & SETTINGS_SYS_FLAGS_START_MODE) != flags) {
         settings.sys_flags = (uint8_t)((settings.sys_flags & ~SETTINGS_SYS_FLAGS_START_MODE) | flags);
         SETTINGS_UPDATE_FIELD(sys_flags);

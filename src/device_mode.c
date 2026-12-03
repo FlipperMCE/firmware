@@ -14,6 +14,7 @@ static bool leave(void) {
     switch (mode) {
         case DEVICE_MODE_SDGECKO:
         case DEVICE_MODE_USBGECKO:
+        case DEVICE_MODE_USBGECKO_FTDI:
             return gecko_mode_leave();
         case DEVICE_MODE_USB_STORAGE:
             return usb_mass_retry_mount();
@@ -26,6 +27,7 @@ static bool enter(device_mode_t target) {
     switch (target) {
         case DEVICE_MODE_SDGECKO:
         case DEVICE_MODE_USBGECKO:
+        case DEVICE_MODE_USBGECKO_FTDI:
             return gecko_mode_enter(target);
         case DEVICE_MODE_USB_STORAGE:
             return usb_mass_enter();
@@ -34,15 +36,11 @@ static bool enter(device_mode_t target) {
     }
 }
 
-static bool is_gecko(device_mode_t m) {
-    return m == DEVICE_MODE_SDGECKO || m == DEVICE_MODE_USBGECKO;
-}
-
 bool device_mode_request(device_mode_t target) {
     if (target == DEVICE_MODE_MC)
         return leave();
 
-    if (is_gecko(mode) && is_gecko(target)) {
+    if (device_mode_is_gecko(mode) && device_mode_is_gecko(target)) {
         /* Straight from one gecko mode to the other: no card involved */
         if (target == mode || !gecko_mode_enter(target))
             return false;

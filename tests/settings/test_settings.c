@@ -108,6 +108,9 @@ static void test_settings(void) {
     settings_set_start_mode(DEVICE_MODE_SDGECKO);
     settings_init();
     assert(settings_get_start_mode() == DEVICE_MODE_SDGECKO && settings_get_tap_switches_card());
+    settings_set_start_mode(DEVICE_MODE_USBGECKO_FTDI); /* both bits */
+    settings_init();
+    assert(settings_get_start_mode() == DEVICE_MODE_USBGECKO_FTDI && settings_get_tap_switches_card());
     settings_set_start_mode(DEVICE_MODE_USB_STORAGE); /* not a start mode */
     settings_init();
     assert(settings_get_start_mode() == DEVICE_MODE_MC && settings_get_tap_switches_card());

@@ -9,6 +9,9 @@
 #include "card_emu/gc_memory_card.h"
 #include "gc_cardman.h"
 #include "gc_dirty.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#endif
 #include "settings.h"
 #include "debug.h"
 
@@ -33,6 +36,9 @@ void gc_init(void) {
     gc_mc_data_interface_init();
     gc_mmceman_block_init();
     gc_cardman_init();
+#if USBGECKO_FTDI
+    usb_ftdi_load(); /* before the menu: it offers the mode only with the file */
+#endif
     gui_init();
 }
 

@@ -25,6 +25,7 @@ stat PATH
 - `game` and `set game` take a four-character GameCube ID, for example `game GZLE`.
 - `set mode sdgecko` switches to [SDGecko Mode](features.md#sdgecko-mode). In SDGecko Mode, only `help`, `version`, `status`, `set mode usbgecko` and `set mode gc` are available; `status` then shows the amount of data read and written.
 - `set mode usbgecko` switches to [USB Gecko Mode](features.md#usb-gecko-mode). The device then re-enumerates with a second serial port, which carries the GameCube's USB Gecko data. The first port keeps the commands, again only `help`, `version`, `status`, `set mode sdgecko` and `set mode gc`; `status` shows the bytes sent each way.
+- `set mode ftdi` switches to [USB Gecko Mode as an FTDI device](features.md#usb-gecko-mode-as-an-ftdi-device), only in firmware built with `-DFLIPPERMCE_USBGECKO_FTDI=ON` and with a usable `.flippermce/USBGeckoFTDI.ini`. The command port goes away in that mode; switch back from the menu or from the GameCube.
 - `ls` lists up to 16 entries of a microSD directory, `stat` shows one file or directory.
 - Card selection and filesystem commands answer busy while the device switches cards, writes, or serves raw microSD access to the GameCube.
 

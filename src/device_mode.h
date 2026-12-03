@@ -14,7 +14,16 @@ typedef enum {
     DEVICE_MODE_SDGECKO,
     DEVICE_MODE_USBGECKO,
     DEVICE_MODE_USB_STORAGE,
+    DEVICE_MODE_USBGECKO_FTDI, /* USB Gecko Mode as an FTDI device (usb_ftdi.h) */
 } device_mode_t;
+
+static inline bool device_mode_is_usbgecko(device_mode_t mode) {
+    return mode == DEVICE_MODE_USBGECKO || mode == DEVICE_MODE_USBGECKO_FTDI;
+}
+
+static inline bool device_mode_is_gecko(device_mode_t mode) {
+    return mode == DEVICE_MODE_SDGECKO || device_mode_is_usbgecko(mode);
+}
 
 device_mode_t device_mode_get(void);
 

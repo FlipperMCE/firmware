@@ -51,41 +51,74 @@ static uint32_t backlog_get(uint8_t *data, uint32_t max) {
     return n;
 }
 
+/* The port: the second CDC interface, or the FTDI device */
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#define FTDI (usb_session_profile() == USB_PROFILE_GECKO_FTDI)
+#define PORT(cdc, ftdi) (FTDI ? (ftdi) : (cdc))
+#else
+#define PORT(cdc, ftdi) (cdc)
+#endif
+
+static bool port_connected(void) {
+    return PORT(tud_cdc_n_connected(GECKO_ITF), usb_ftdi_connected());
+}
+static uint32_t port_write_available(void) {
+    return PORT(tud_cdc_n_write_available(GECKO_ITF), usb_ftdi_write_available());
+}
+static void port_write(const uint8_t *data, uint32_t len) {
+    (void)PORT(tud_cdc_n_write(GECKO_ITF, data, len), usb_ftdi_write(data, len));
+}
+static void port_flush(void) {
+    (void)PORT(tud_cdc_n_write_flush(GECKO_ITF), (usb_ftdi_flush(), 0u));
+}
+static uint32_t port_read_available(void) {
+    return PORT(tud_cdc_n_available(GECKO_ITF), usb_ftdi_read_available());
+}
+static uint32_t port_read(uint8_t *data, uint32_t max) {
+    return PORT(tud_cdc_n_read(GECKO_ITF, data, max), usb_ftdi_read(data, max));
+}
+
+static bool gecko_profile(void) {
+    const usb_profile_t profile = usb_session_profile();
+    return profile == USB_PROFILE_GECKO || profile == USB_PROFILE_GECKO_FTDI;
+}
+
 void usb_gecko_reset(void) {
     backlog_head = backlog_tail = 0;
 }
 
 void usb_gecko_task(void) {
-    if (usb_session_profile() != USB_PROFILE_GECKO)
+    if (!gecko_profile())
         return;
 
     uint8_t buf[CHUNK];
     size_t n;
-    if (!tud_cdc_n_connected(GECKO_ITF)) {
+    if (!port_connected()) {
         /* GameCube -> backlog */
         while ((n = usbgecko_read(buf, sizeof(buf))) != 0)
             backlog_put(buf, (uint32_t)n);
     } else {
         /* GameCube -> USB: the backlog first, then live data */
-        while (tud_cdc_n_write_available(GECKO_ITF) >= sizeof(buf)) {
+        while (port_write_available() >= sizeof(buf)) {
             n = backlog_used() ? backlog_get(buf, sizeof(buf)) : usbgecko_read(buf, sizeof(buf));
             if (!n)
                 break;
-            tud_cdc_n_write(GECKO_ITF, buf, (uint32_t)n);
+            port_write(buf, (uint32_t)n);
         }
-        tud_cdc_n_write_flush(GECKO_ITF);
     }
+    port_flush();
 
     /* USB -> GameCube, as far as the ring has room */
     size_t room;
-    while ((room = usbgecko_write_room()) != 0 && tud_cdc_n_available(GECKO_ITF)) {
-        n = tud_cdc_n_read(GECKO_ITF, buf, room < sizeof(buf) ? (uint32_t)room : sizeof(buf));
+    while ((room = usbgecko_write_room()) != 0 && port_read_available()) {
+        n = port_read(buf, room < sizeof(buf) ? (uint32_t)room : sizeof(buf));
         usbgecko_write(buf, n);
     }
 }
 
 bool usb_gecko_connected(void) {
-    return usb_session_profile() == USB_PROFILE_GECKO && tud_cdc_n_connected(GECKO_ITF);
+    return gecko_profile() && port_connected();
 }
 
 uint32_t usb_gecko_backlog(void) {

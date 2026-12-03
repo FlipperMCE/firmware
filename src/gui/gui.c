@@ -312,7 +312,7 @@ static lv_obj_t *ui_label_create_at(lv_obj_t *parent, int x, int y, const char *
 /* Screen to return to from the menu and the splash */
 static int home_state(void) {
     const device_mode_t mode = device_mode_get();
-    if (mode != DEVICE_MODE_SDGECKO && mode != DEVICE_MODE_USBGECKO)
+    if (!device_mode_is_gecko(mode))
         return UI_STATE_MAIN;
     if (!gecko_mode_running())
         return UI_STATE_MODE_SWITCH;
@@ -831,7 +831,8 @@ static void update_usbgecko_screen(bool force) {
         ui_label_set_bytes(usbgecko_text_lbl, backlog);
         lv_label_ins_text(usbgecko_text_lbl, 0, "Kept ");
     } else {
-        lv_label_set_text_static(usbgecko_text_lbl, "USB Gecko Mode");
+        lv_label_set_text_static(usbgecko_text_lbl, device_mode_get() == DEVICE_MODE_USBGECKO_FTDI
+                                                        ? "USB Gecko FTDI" : "USB Gecko Mode");
     }
     shown = st;
     shown_connected = connected;
@@ -982,7 +983,7 @@ void gui_mode_activate(void) {
     const device_mode_t mode = device_mode_get();
     input_flush();
     gui_menu_set_mode(mode);
-    if (mode == DEVICE_MODE_USBGECKO)
+    if (device_mode_is_usbgecko(mode))
         update_usbgecko_screen(true);
     else
         update_sdgecko_screen(true);

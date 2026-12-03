@@ -37,6 +37,30 @@ Display preferences such as the timeouts, contrast and tap action, as well as th
 
 *Note: Make sure there is an empty line at the end of the ini file.*
 
+## USB Gecko Mode: FTDI Device
+
+Only for firmware built with `-DFLIPPERMCE_USBGECKO_FTDI=ON` (see [USB Gecko Mode](features.md#usb-gecko-mode-as-an-ftdi-device)). `.flippermce/USBGeckoFTDI.ini` holds the USB identity FlipperMCE uses in that mode:
+
+```ini
+[FTDI]
+VID=0x1234
+PID=0x5678
+Release=0x0600
+Manufacturer=Example
+Product=Example Serial
+Serial=EXAMPLE0
+```
+
+| Key          | Value                                                        |
+|--------------|--------------------------------------------------------------|
+| VID, PID     | Vendor and product ID, decimal or `0x` hex. Both required.   |
+| Release      | Device release (bcdDevice), default `0x0600`.                |
+| Manufacturer, Product, Serial | USB strings, up to 31 characters each; optional. |
+
+The values above are placeholders. Use the IDs your tools and drivers expect; you are responsible for them. The file is read when FlipperMCE starts.
+
+*Note: Make sure there is an empty line at the end of the ini file.*
+
 ## General: Per Card Config
 
 Some values can be set per card in a file named after the card folder, e.g. `MemoryCards/GC/Card1/Card1.ini`:

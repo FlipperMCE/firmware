@@ -2,6 +2,9 @@
 #include "pico/unique_id.h"
 #include "pico/usb_reset_interface.h"
 #include "tusb.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi_tusb.h"
+#endif
 
 /* Match the SDK CDC VID/PID; use a distinct PID for the storage profile and
  * a distinct device release for the USB Gecko one, so hosts that cache
@@ -44,10 +47,18 @@ static const uint8_t gecko_config[] = {
 static const uint8_t *const configs[] = {cdc_config, mass_config, gecko_config};
 
 const uint8_t *tud_descriptor_device_cb(void) {
+#if USBGECKO_FTDI
+    if (usb_session_profile() == USB_PROFILE_GECKO_FTDI)
+        return usb_ftdi_device_descriptor();
+#endif
     return (const uint8_t *)&devices[usb_session_profile()];
 }
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
     (void)index;
+#if USBGECKO_FTDI
+    if (usb_session_profile() == USB_PROFILE_GECKO_FTDI)
+        return usb_ftdi_config_descriptor();
+#endif
     return configs[usb_session_profile()];
 }
 const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
@@ -63,11 +74,16 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
         desc[1] = 0x0409;
         return desc;
     }
-    if (index >= sizeof(strings) / sizeof(strings[0])) return NULL;
+    const char *str = index < sizeof(strings) / sizeof(strings[0]) ? strings[index] : NULL;
+#if USBGECKO_FTDI
+    if (usb_session_profile() == USB_PROFILE_GECKO_FTDI)
+        str = usb_ftdi_string(index);
+#endif
+    if (!str) return NULL;
     if (!serial[0]) pico_get_unique_board_id_string(serial, sizeof(serial));
     unsigned len = 0;
-    while (len < 31 && strings[index][len]) {
-        desc[len + 1] = (uint8_t)strings[index][len];
+    while (len < 31 && str[len]) {
+        desc[len + 1] = (uint8_t)str[len];
         ++len;
     }
     desc[0] = (uint16_t)((TUSB_DESC_STRING << 8) | (2 * len + 2));

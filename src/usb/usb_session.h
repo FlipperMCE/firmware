@@ -12,6 +12,7 @@ typedef enum {
     USB_PROFILE_SERIAL,
     USB_PROFILE_STORAGE,   /* USB mass storage */
     USB_PROFILE_GECKO,     /* a second serial port for USB Gecko Mode */
+    USB_PROFILE_GECKO_FTDI, /* USB Gecko Mode as an FTDI device only (usb_ftdi.h) */
 } usb_profile_t;
 
 void usb_session_set_profile(usb_profile_t profile);

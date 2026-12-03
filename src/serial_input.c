@@ -19,6 +19,9 @@
 #include "sdgecko/sdgecko.h"
 #include "gecko_mode.h"
 #include "usbgecko/usbgecko.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#endif
 #include "version/version.h"
 
 #define LINE_SIZE 96
@@ -148,6 +151,7 @@ static void cmd_help(char *arg) {
             puts("SDGecko Mode: help | version | status | set mode gc (back to memory card mode)");
             break;
         case DEVICE_MODE_USBGECKO:
+        case DEVICE_MODE_USBGECKO_FTDI:
             puts("USB Gecko Mode: help | version | status | set mode gc (back to memory card mode)");
             puts("The GameCube's data is on the second serial port");
             break;
@@ -161,6 +165,9 @@ static void cmd_help(char *arg) {
             puts("set card NUMBER [channel NUMBER] | set game ID [channel NUMBER]");
             puts("set mode sdgecko: emulate an SD Gecko with the raw microSD");
             puts("set mode usbgecko: emulate a USB Gecko on a second serial port");
+#if USBGECKO_FTDI
+            puts("set mode ftdi: USB Gecko Mode as the FTDI device in " USB_FTDI_CONFIG_PATH);
+#endif
             break;
     }
 #if DEBUG_USB_UART
@@ -176,9 +183,9 @@ static void cmd_version(char *arg) {
 static void cmd_status(char *arg) {
     (void)arg;
     const device_mode_t mode = device_mode_get();
-    if ((mode == DEVICE_MODE_SDGECKO || mode == DEVICE_MODE_USBGECKO) && !gecko_mode_running()) {
+    if (device_mode_is_gecko(mode) && !gecko_mode_running()) {
         puts(mode == DEVICE_MODE_SDGECKO ? "mode=sdgecko switching" : "mode=usbgecko switching");
-    } else if (mode == DEVICE_MODE_USBGECKO) {
+    } else if (device_mode_is_usbgecko(mode)) {
         usbgecko_status_t st;
         usbgecko_get_status(&st);
         printf("mode=usbgecko from_gc=%lu to_gc=%lu\n",
@@ -204,6 +211,7 @@ static void cmd_mode_gc(char *arg) {
             break;
         case DEVICE_MODE_SDGECKO:
         case DEVICE_MODE_USBGECKO:
+        case DEVICE_MODE_USBGECKO_FTDI:
             puts(device_mode_request(DEVICE_MODE_MC) ? "OK switching to memory card mode" : "ERR busy switching");
             break;
         case DEVICE_MODE_USB_STORAGE:
@@ -234,6 +242,17 @@ static void cmd_mode_usbgecko(char *arg) {
     }
     puts(device_mode_request(DEVICE_MODE_USBGECKO) ? "OK switching to USB Gecko Mode" : "ERR card busy");
 }
+
+#if USBGECKO_FTDI
+static void cmd_mode_ftdi(char *arg) {
+    (void)arg;
+    if (!usb_ftdi_available())
+        puts("ERR no usable " USB_FTDI_CONFIG_PATH);
+    else
+        puts(device_mode_request(DEVICE_MODE_USBGECKO_FTDI) ? "OK switching to USB Gecko Mode (FTDI)"
+                                                            : "ERR card busy");
+}
+#endif
 
 static void cmd_card(char *arg) {
     select_card(MMCEMAN_CMDS_SET_CARD, arg);
@@ -279,7 +298,7 @@ static void cmd_reset_dev(char *arg) {
 /* Modes a command is available in */
 #define IN_MC      (1u << DEVICE_MODE_MC)
 #define IN_SDGECKO (1u << DEVICE_MODE_SDGECKO)
-#define IN_USBGECKO (1u << DEVICE_MODE_USBGECKO)
+#define IN_USBGECKO ((1u << DEVICE_MODE_USBGECKO) | (1u << DEVICE_MODE_USBGECKO_FTDI))
 #define IN_USB     (1u << DEVICE_MODE_USB_STORAGE)
 #define IN_GECKO   (IN_SDGECKO | IN_USBGECKO)
 #define IN_ALL     (IN_MC | IN_GECKO | IN_USB)
@@ -298,6 +317,9 @@ static const struct {
     {"set mode mass",    IN_MC,              cmd_mode_mass},
     {"set mode sdgecko", IN_MC | IN_GECKO,   cmd_mode_sdgecko},
     {"set mode usbgecko", IN_MC | IN_GECKO,  cmd_mode_usbgecko},
+#if USBGECKO_FTDI
+    {"set mode ftdi",    IN_MC | IN_GECKO,   cmd_mode_ftdi},
+#endif
     {"card ",            IN_MC,              cmd_card},
     {"channel ",         IN_MC,              cmd_channel},
     {"game ",            IN_MC,              cmd_game},
@@ -348,7 +370,7 @@ static void command(char *s) {
             continue;
         if (!(commands[i].modes & (1u << mode)))
             puts(mode == DEVICE_MODE_SDGECKO    ? "ERR not available in SDGecko Mode; try help"
-                 : mode == DEVICE_MODE_USBGECKO ? "ERR not available in USB Gecko Mode; try help"
+                 : device_mode_is_usbgecko(mode) ? "ERR not available in USB Gecko Mode; try help"
                                                 : "ERR USB storage owns the card or is switching modes");
         else
             commands[i].run(s + len); /* the argument, or the empty end */
