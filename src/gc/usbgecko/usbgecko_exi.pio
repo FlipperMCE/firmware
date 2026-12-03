@@ -10,14 +10,15 @@
 ; Every transfer is one 16-bit word per chip select, MSB first, at EXI
 ; 32 MHz (27 MHz on the GameCube): a command in bits 15..12 and the device's
 ; answer in bits 11..0 of the same word (libogc2 usbgecko.c):
-;   9xxx alive        any of bits 10, 6..4 set
+;   9xxx alive        exactly 0x0470 (current libogc2)
 ;   Axxx receive      bit 11 = byte valid, bits 7..0 = the byte
 ;   Bccx send cc      bit 10 = byte taken
 ;   Cxxx send ready   bit 10
 ;   Dxxx recv ready   bit 10
 ; Only bit 10 depends on the command (D: a byte waits, others: room to send),
 ; so Core 1 prepares the whole answer before the transfer and this program
-; picks bit 10 after the 4th edge. Data changes right after each rising edge
+; picks bit 10 after the 4th edge. Core 1 shows a waiting byte only after a
+; receive, recv-ready or passed alive transfer, so that "alive" reads 0x0470. Data changes right after each rising edge
 ; (the host samples on the next one, ~9 PIO cycles later at 27 MHz), and every
 ; out is the instruction right after its wait 1.
 ;
@@ -28,8 +29,10 @@
 ;   28..19 bits 9..0
 ;   18     0: DO after the 16th bit (EXI_GetID reads 0 behind the command)
 ;   2..1   11: marker, see below
-; Y = 0xD (set by Core 1). With an empty TX FIFO "pull noblock" loads X = 0:
-; nothing to receive, no room to send, so the GameCube simply retries.
+; Y = 0xD (set by Core 1). The answer is pulled when the chip select falls,
+; not when it rises, so Core 1 queues it during the gap between transfers.
+; With an empty TX FIFO "pull noblock" loads X = 0: nothing to receive, no
+; room to send, so the GameCube simply retries (usb_flush() stops there).
 ;
 ; RX FIFO, one word per transfer: received word << 16 | 16 bits of the
 ; remaining answer. Its bit 15 is the marker of a pulled answer (the D path
@@ -42,9 +45,9 @@
 .program ugk_exi
 .side_set 1 opt pindirs
 .wrap_target
-    pull noblock            side 0  ; deselected: DO released
 public idle:
-    wait 0 gpio PIN_GC_SEL
+    wait 0 gpio PIN_GC_SEL  side 0  ; deselected: DO released
+    pull noblock                    ; Core 1 had the whole gap to queue it
     set pins, 0             side 1  ; bits 15..12 read as 0
     set x, 2
 cmd_bits:
@@ -102,7 +105,7 @@ static inline void ugk_exi_program_init(PIO pio, uint sm, uint offset) {
     sm_config_set_in_shift(&c, false, false, 32);
     sm_config_set_out_shift(&c, false, false, 32);
 
-    /* Starts with the pull: the first answer is queued before enabling */
+    /* Starts waiting for the select: the first answer is queued before enabling */
     pio_sm_init(pio, sm, offset, &c);
 
     /* X = 0 (fill), Y = 0xD (recv ready) */

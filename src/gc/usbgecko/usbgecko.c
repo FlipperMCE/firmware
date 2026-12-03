@@ -32,12 +32,13 @@
 #define ANSWER_BYTE_SHIFT 19u        /* bits 7..0 */
 #define ANSWER_MARKER     (3u << 1)
 #define RX_MARKER         (1u << 15)
-/* With nothing to receive, bits 6..4 set keep "alive" answered even when
- * there is no room to send */
+/* With no byte shown: bits 6..4 of libogc2's "alive" answer 0x0470 */
 #define IDLE_BYTE 0x70u
 
+#define CMD_ALIVE 0x9u
 #define CMD_RECV 0xAu
 #define CMD_SEND 0xBu
+#define CMD_RECV_READY 0xDu
 
 /* A chip select that rose mid-transfer: reset the state machine after this */
 #define STUCK_US 2u
@@ -60,12 +61,21 @@ static uint sm, offset;
 
 /* ------------------------------------------------------------------ Core 1 */
 
-static uint32_t __time_critical_func(next_answer)(void) {
+/*
+ * All commands but D share bit 11 and bits 9..0 of the answer, and libogc2
+ * wants exactly 0x0470 for "alive". A waiting byte is therefore shown only
+ * after a receive, a recv-ready check or a passed alive check (usb_flush()
+ * follows one); after anything else the answer is idle. An alive check that
+ * got a byte fails once, and the retry gets the idle answer. D always sees
+ * whether a byte waits.
+ */
+static uint32_t __time_critical_func(next_answer)(bool show_byte) {
     uint32_t answer = ANSWER_MARKER;
-    if (to_gc.head != to_gc.tail) {
+    if (to_gc.head != to_gc.tail)
+        answer |= ANSWER_RECV_READY;
+    if (show_byte && to_gc.head != to_gc.tail) {
         __dmb();
-        answer |= ANSWER_VALID | ANSWER_RECV_READY
-                  | (uint32_t)to_gc.data[to_gc.tail % RING_SIZE] << ANSWER_BYTE_SHIFT;
+        answer |= ANSWER_VALID | (uint32_t)to_gc.data[to_gc.tail % RING_SIZE] << ANSWER_BYTE_SHIFT;
     } else {
         answer |= IDLE_BYTE << ANSWER_BYTE_SHIFT;
     }
@@ -108,13 +118,13 @@ static void __time_critical_func(sm_restart)(void) {
     pio_sm_exec(UGK_PIO, sm, pio_encode_mov(pio_isr, pio_null));
     pio_sm_exec(UGK_PIO, sm, pio_encode_set(pio_x, 0));
     pio_sm_exec(UGK_PIO, sm, pio_encode_set(pio_pindirs, 0));
-    pio_sm_exec(UGK_PIO, sm, pio_encode_jmp(offset)); /* the pull */
+    pio_sm_exec(UGK_PIO, sm, pio_encode_jmp(offset)); /* waits for the select */
 }
 
 void __time_critical_func(usbgecko_core1_main)(void) {
     multicore_lockout_victim_init();
 
-    uint32_t answer = next_answer();
+    uint32_t answer = next_answer(false);
     pio_sm_put(UGK_PIO, sm, answer);
     pio_sm_set_enabled(UGK_PIO, sm, true);
     gpio_put(PIN_SENSE, 1);
@@ -126,7 +136,9 @@ void __time_critical_func(usbgecko_core1_main)(void) {
             const uint32_t rx = pio_sm_get(UGK_PIO, sm);
             transfer_done(rx, answer);
             if (rx & RX_MARKER) {
-                answer = next_answer();
+                const uint32_t cmd = rx >> 28;
+                answer = next_answer(cmd == CMD_RECV || cmd == CMD_RECV_READY
+                                     || (cmd == CMD_ALIVE && !(answer & ANSWER_VALID)));
                 pio_sm_put(UGK_PIO, sm, answer);
             }
             stuck = false;
@@ -142,7 +154,7 @@ void __time_critical_func(usbgecko_core1_main)(void) {
             stuck_since = time_us_32();
         } else if (time_us_32() - stuck_since > STUCK_US) {
             sm_restart();
-            answer = next_answer();
+            answer = next_answer(false);
             pio_sm_put(UGK_PIO, sm, answer);
             pio_sm_set_enabled(UGK_PIO, sm, true);
             stuck = false;

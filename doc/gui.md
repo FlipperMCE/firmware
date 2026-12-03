@@ -91,7 +91,7 @@ The title of a page stays at the top while its entries scroll. Entries show thei
 | --- | --- | --- |
 | <img src="images/gui/menu-mode.png" width="256" alt="Mode page"> | <img src="images/gui/menu-sdgecko-confirm.png" width="256" alt="SDGecko Mode confirmation page"> | <img src="images/gui/menu-usbgecko-confirm.png" width="256" alt="USB Gecko Mode confirmation page"> |
 
-**Mode** selects **Memory Card**, **SD Gecko** or **USB Gecko** (see [SDGecko Mode](features.md#sdgecko-mode) and [USB Gecko Mode](features.md#usb-gecko-mode)). Switching to a gecko mode asks for confirmation first, since the memory card is turned off. To change from one gecko mode to the other, switch to **Memory Card** first.
+**Mode** selects **Memory Card**, **SD Gecko** or **USB Gecko** (see [SDGecko Mode](features.md#sdgecko-mode) and [USB Gecko Mode](features.md#usb-gecko-mode)). Switching to a gecko mode asks for confirmation first, since the memory card is turned off. A gecko mode can also be switched straight to the other one.
 
 ### Tap action
 
