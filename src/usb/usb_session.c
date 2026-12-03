@@ -4,6 +4,7 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "tusb.h"
+#include "serial_input.h"
 
 static usb_profile_t profile;
 static bool attached;
@@ -12,8 +13,20 @@ static char output_buffer[2048];
 static unsigned output_head, output_tail;
 
 /* Never poll TinyUSB from stdio: MSC callbacks may themselves print. */
+static void put_out(char c) {
+    unsigned next = (output_head + 1) % sizeof(output_buffer);
+    if (next == output_tail) return;
+    output_buffer[output_head] = c;
+    output_head = next;
+}
+
 static void usb_out(const char *buf, int length) {
     if (get_core_num() != 0 || !attached || !tud_cdc_connected()) return;
+    /* Output that is not the command interface's own starts on a new line */
+    if (length > 0 && serial_input_prompt_interrupt()) {
+        put_out('\r');
+        put_out('\n');
+    }
     while (length-- > 0) {
         unsigned next = (output_head + 1) % sizeof(output_buffer);
         if (next == output_tail) break;
@@ -60,6 +73,20 @@ void usb_session_task(void) {
         output_tail = (output_tail + 1) % sizeof(output_buffer);
     }
     tud_cdc_write_flush();
+}
+
+bool usb_session_terminal_connected(void) {
+    return attached && tud_cdc_connected();
+}
+
+void usb_session_drain(unsigned room) {
+    const uint64_t deadline = time_us_64() + 500000;
+    while (usb_session_terminal_connected() && time_us_64() < deadline) {
+        unsigned used = (output_head + sizeof(output_buffer) - output_tail) % sizeof(output_buffer);
+        if (sizeof(output_buffer) - 1 - used >= room)
+            return;
+        usb_session_task();
+    }
 }
 
 void usb_session_disconnect(void) {

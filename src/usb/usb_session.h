@@ -18,3 +18,8 @@ typedef enum {
 void usb_session_set_profile(usb_profile_t profile);
 usb_profile_t usb_session_profile(void);
 void usb_session_disconnect(void);
+
+/* A terminal has the command port open (DTR) */
+bool usb_session_terminal_connected(void);
+/* Sends buffered output until room bytes are free (or no terminal reads) */
+void usb_session_drain(unsigned room);

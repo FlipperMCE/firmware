@@ -4,32 +4,33 @@
 
 ## General: USB-CDC Command Interface
 
-FlipperMCE shows up as a USB serial port. Open it in a terminal and submit commands with Enter. Enable local echo in the terminal to see what you type.
+FlipperMCE shows up as a USB serial port. Open it in a terminal: it shows a `> ` prompt, echoes what you type and accepts Backspace; Enter submits a command. The commands and messages follow sd2psXtd's.
 
 ```text
-help
-version
-status
-card next|prev|NUMBER
-channel next|prev|NUMBER
-game ID
-set card NUMBER [channel NUMBER]
-set game ID [channel NUMBER]
-set mode sdgecko
-set mode usbgecko
-set mode gc
-ls [PATH]
-stat PATH
+help                                - Show this help
+version                             - Show firmware version and mode
+status                              - Show the card, or the gecko mode's counters
+ls [path]                           - List a directory on the SD card
+stat <path>                         - Show whether a path exists, its type and size
+reset bl                            - Reset to bootloader
+reset dev                           - Reset device
+channel up                          - Channel up
+channel down                        - Channel down
+set channel <idx>                   - Set channel index
+card up                             - Card up
+card down                           - Card down
+set card <idx> [channel <idx>]      - Set card with optional channel
+set game <id> [channel <idx>]       - Set game with optional channel
+set mode <mode>                     - Set mode: gc, sdgecko, usbgecko, mass (ftdi with the build option)
 ```
 
-- `game` and `set game` take a four-character GameCube ID, for example `game GZLE`.
-- `set mode sdgecko` switches to [SDGecko Mode](features.md#sdgecko-mode). In SDGecko Mode, only `help`, `version`, `status`, `set mode usbgecko` and `set mode gc` are available; `status` then shows the amount of data read and written.
-- `set mode usbgecko` switches to [USB Gecko Mode](features.md#usb-gecko-mode). The device then re-enumerates with a second serial port, which carries the GameCube's USB Gecko data. The first port keeps the commands, again only `help`, `version`, `status`, `set mode sdgecko` and `set mode gc`; `status` shows the bytes sent each way.
+- `set game` takes a GameCube ID with four or six characters, for example `set game GZLE` or `set game GZLE01`.
+- `status` prints `card=<idx> channel=<idx> folder=<name>` in memory card mode; in the gecko modes it shows the mode and the amount of data moved.
+- `set mode sdgecko` switches to [SDGecko Mode](features.md#sdgecko-mode), `set mode usbgecko` to [USB Gecko Mode](features.md#usb-gecko-mode), `set mode gc` back to memory card mode. In a gecko mode only `help`, `version`, `status`, `reset` and `set mode` are available. In USB Gecko Mode the device re-enumerates with a second serial port, which carries the GameCube's USB Gecko data; this port keeps the commands.
 - `set mode ftdi` switches to [USB Gecko Mode as an FTDI device](features.md#usb-gecko-mode-as-an-ftdi-device), only in firmware built with `-DFLIPPERMCE_USBGECKO_FTDI=ON` and with a usable `.flippermce/USBGeckoFTDI.ini`. The command port goes away in that mode; switch back from the menu or from the GameCube.
-- `ls` lists up to 16 entries of a microSD directory, `stat` shows one file or directory.
-- Card selection and filesystem commands answer busy while the device switches cards, writes, or serves raw microSD access to the GameCube.
-
-Debug builds also accept `reset bl` (reboot into the bootloader) and `reset dev` (restart).
+- `set mode mass` switches to [USB mass storage](#usb-mass-storage); then only `help`, `version`, `reset` and `set mode gc` (retry a failed remount) are available.
+- `ls` lists up to 512 entries of a microSD directory and their total, `stat` shows one file or directory.
+- Card selection and filesystem commands answer `Busy: card operation in progress` while the device switches cards, writes, or serves raw microSD access to the GameCube.
 
 ## USB Mass Storage
 

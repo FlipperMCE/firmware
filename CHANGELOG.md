@@ -34,6 +34,8 @@
 
 ### Changed behavior
 
+- The USB-CDC command interface follows sd2psXtd's: a `> ` prompt with echo and Backspace, sd2psXtd's command names (`card up|down`, `channel up|down`, `set card|channel|game ...`, `set mode ...`) and messages, a multi-line `version`, `ls` with up to 512 entries, and `reset bl` / `reset dev` in every build. FlipperMCE's earlier spellings (`card next`, `game ID`, `c+`, `sdg`, ...) are gone.
+
 - SDGecko Mode and USB Gecko Mode share their buffers with the memory card's write tracking, and release builds no longer reserve a debug log buffer: about 15 KB less RAM in use.
 
 - `picotool reboot -u` and 1200 baud on the serial port reboot into the bootloader in every build, like sd2psXtd.
