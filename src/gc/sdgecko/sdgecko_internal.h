@@ -15,6 +15,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "bigmem.h"
+
 #define SDG_BLOCK_SIZE 512u
 #define SDG_FRAME_SIZE (1u + SDG_BLOCK_SIZE + 2u) /* token + data + CRC16 */
 #define SDG_SLOT_COUNT 4u
@@ -42,7 +44,6 @@ typedef struct {
     volatile uint32_t req_gen;
 } sdg_ring_t;
 
-extern sdg_ring_t sdg_ring;
 
 /*
  * Write hand-off (Core 1 -> Core 0), one block at a time. Core 1 receives a
@@ -63,7 +64,6 @@ typedef struct {
     volatile uint32_t state;
 } sdg_wbuf_t;
 
-extern sdg_wbuf_t sdg_wbuf;
 
 /* Card parameters, set by Core 0 before Core 1 is launched. */
 typedef struct {
@@ -90,7 +90,19 @@ typedef struct {
     volatile uint32_t dropped;
 } sdg_trace_ring_t;
 
-extern sdg_trace_ring_t sdg_trace;
+/* The rings and the write buffer live in the memory the memory card leaves
+ * unused in this mode (bigmem.h); sdgecko_start() clears them. may_alias:
+ * the storage is declared with another type there. */
+typedef struct __attribute__((may_alias)) {
+    sdg_ring_t ring;
+    sdg_wbuf_t wbuf;
+    sdg_trace_ring_t trace;
+} sdg_shared_t;
+
+#define sdg_shared (*(sdg_shared_t *)(void *)bigmem.sdgecko)
+#define sdg_ring   (sdg_shared.ring)
+#define sdg_wbuf   (sdg_shared.wbuf)
+#define sdg_trace  (sdg_shared.trace)
 
 /* Statistics, written by Core 1, read by Core 0 */
 typedef struct {

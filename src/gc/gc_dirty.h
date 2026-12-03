@@ -28,6 +28,8 @@ static inline int __time_critical_func(gc_dirty_lockout_expired)(void) {
 }
 
 void gc_dirty_init(void);
+/* Memory card start: nothing pending */
+void gc_dirty_clear(void);
 int gc_dirty_get_marked(void);
 void gc_dirty_mark(uint32_t sector);
 void gc_dirty_task(void);

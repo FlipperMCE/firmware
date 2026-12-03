@@ -21,10 +21,8 @@
 /* Upper bound for Core 1 to reach a block boundary when stopping */
 #define SDG_STOP_TIMEOUT_US 2000000u
 
-sdg_ring_t sdg_ring;
-sdg_wbuf_t sdg_wbuf;
 sdg_card_t sdg_card;
-sdg_trace_ring_t sdg_trace;
+_Static_assert(sizeof(sdg_shared_t) <= sizeof(bigmem.sdgecko), "SDGecko buffers exceed bigmem");
 sdg_stats_t sdg_stats;
 volatile bool sdg_exit_request;
 volatile bool sdg_core1_stop, sdg_core1_stopped;

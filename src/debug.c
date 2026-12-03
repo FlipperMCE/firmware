@@ -15,7 +15,11 @@ const char *log_level_str[] = {
     "[TRACE]"
 };
 
+#ifdef DEBUG_USB_UART
 static char debug_queue[4096];
+#else
+static char debug_queue[1]; /* nothing logs without DEBUG_USB_UART */
+#endif
 static size_t debug_read_pos, debug_write_pos;
 
 void debug_put(char c) {

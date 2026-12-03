@@ -12,6 +12,7 @@
 
 #include <string.h>
 
+#include "bigmem.h"
 #include "debug.h"
 
 #include "hardware/gpio.h"
@@ -46,13 +47,16 @@
 #define RING_SIZE 4096u /* power of two */
 
 typedef struct {
-    uint8_t data[RING_SIZE];
     volatile uint32_t head; /* producer */
     volatile uint32_t tail; /* consumer */
 } ring_t;
 
 static ring_t to_gc;   /* Core 0 -> Core 1 */
 static ring_t from_gc; /* Core 1 -> Core 0 */
+/* The bytes live in the memory the memory card leaves unused in this mode */
+#define to_gc_data   bigmem.usbgecko.to_gc
+#define from_gc_data bigmem.usbgecko.from_gc
+_Static_assert(sizeof(to_gc_data) == RING_SIZE && sizeof(from_gc_data) == RING_SIZE, "ring size");
 static volatile uint32_t bytes_to_gc, bytes_from_gc;
 static volatile bool exit_request;
 static bool running;
@@ -75,7 +79,7 @@ static uint32_t __time_critical_func(next_answer)(bool show_byte) {
         answer |= ANSWER_RECV_READY;
     if (show_byte && to_gc.head != to_gc.tail) {
         __dmb();
-        answer |= ANSWER_VALID | (uint32_t)to_gc.data[to_gc.tail % RING_SIZE] << ANSWER_BYTE_SHIFT;
+        answer |= ANSWER_VALID | (uint32_t)to_gc_data[to_gc.tail % RING_SIZE] << ANSWER_BYTE_SHIFT;
     } else {
         answer |= IDLE_BYTE << ANSWER_BYTE_SHIFT;
     }
@@ -102,7 +106,7 @@ static void __time_critical_func(transfer_done)(uint32_t rx, uint32_t answer) {
             break;
         case CMD_SEND:
             if (answer & ANSWER_ROOM) {
-                from_gc.data[from_gc.head % RING_SIZE] = (uint8_t)(word >> 4);
+                from_gc_data[from_gc.head % RING_SIZE] = (uint8_t)(word >> 4);
                 __dmb();
                 from_gc.head = from_gc.head + 1;
                 bytes_from_gc = bytes_from_gc + 1;
@@ -229,7 +233,7 @@ size_t usbgecko_read(uint8_t *data, size_t max) {
     size_t n = 0;
     while (n < max && from_gc.tail != from_gc.head) {
         __dmb();
-        data[n++] = from_gc.data[from_gc.tail % RING_SIZE];
+        data[n++] = from_gc_data[from_gc.tail % RING_SIZE];
         __dmb();
         from_gc.tail = from_gc.tail + 1;
     }
@@ -239,7 +243,7 @@ size_t usbgecko_read(uint8_t *data, size_t max) {
 size_t usbgecko_write(const uint8_t *data, size_t len) {
     size_t n = 0;
     while (n < len && to_gc.head - to_gc.tail < RING_SIZE) {
-        to_gc.data[to_gc.head % RING_SIZE] = data[n++];
+        to_gc_data[to_gc.head % RING_SIZE] = data[n++];
         __dmb();
         to_gc.head = to_gc.head + 1;
     }

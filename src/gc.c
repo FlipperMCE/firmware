@@ -8,6 +8,7 @@
 #include "card_emu/gc_mc_data_interface.h"
 #include "card_emu/gc_memory_card.h"
 #include "gc_cardman.h"
+#include "gc_dirty.h"
 #include "settings.h"
 #include "debug.h"
 
@@ -38,6 +39,7 @@ void gc_init(void) {
 void gc_start(void) {
     log(LOG_INFO, "starting in GC mode\n");
 
+    gc_dirty_clear();
     /* The splash and initial card selection may write flash during startup. */
     gc_open_card();
     multicore_launch_core1(gc_memory_card_main);
