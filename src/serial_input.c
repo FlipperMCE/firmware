@@ -403,6 +403,11 @@ static void cmd_mode(device_mode_t target) {
         return;
     }
 #endif
+    /* USB storage takes the SD card from the memory card only */
+    if (target == DEVICE_MODE_USB_STORAGE && mode != DEVICE_MODE_MC) {
+        printf("Busy: %s mode is running; set mode gc first\n", mode_name(mode));
+        return;
+    }
     switch (target) {
         case DEVICE_MODE_USB_STORAGE:
             printf("Switching USB to Mass Storage (eject to return)\n");
@@ -417,8 +422,12 @@ static void cmd_mode(device_mode_t target) {
             printf("Set Mode: %s\n", mode_name(target));
             break;
     }
+    /* From memory card mode it waits until the console has left the card
+     * alone for 100 ms and every write is flushed */
     if (!device_mode_request(target))
-        printf(mode == DEVICE_MODE_USB_STORAGE ? "Busy: eject the USB drive first\n" : "Busy: card operation in progress\n");
+        printf(mode == DEVICE_MODE_USB_STORAGE ? "Busy: eject the USB drive first\n"
+               : mode == DEVICE_MODE_MC        ? "Busy: the console is using the card, try again\n"
+                                               : "Busy: card operation in progress\n");
 }
 
 /* What each mode allows besides help, version and reset */

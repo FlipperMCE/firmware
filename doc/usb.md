@@ -28,9 +28,10 @@ set mode <mode>                     - Set mode: gc, sdgecko, usbgecko, mass (ftd
 - `status` prints `card=<idx> channel=<idx> folder=<name>` in memory card mode; in the gecko modes it shows the mode and the amount of data moved.
 - `set mode sdgecko` switches to [SDGecko Mode](features.md#sdgecko-mode), `set mode usbgecko` to [USB Gecko Mode](features.md#usb-gecko-mode), `set mode gc` back to memory card mode. In a gecko mode only `help`, `version`, `status`, `reset` and `set mode` are available. In USB Gecko Mode the device re-enumerates with a second serial port, which carries the GameCube's USB Gecko data; this port keeps the commands.
 - `set mode ftdi` switches to [USB Gecko Mode as an FTDI device](features.md#usb-gecko-mode-as-an-ftdi-device), only in firmware built with `-DFLIPPERMCE_USBGECKO_FTDI=ON` and with a usable `.flippermce/USBGeckoFTDI.ini`. The command port goes away in that mode; switch back from the menu or from the GameCube.
-- `set mode mass` switches to [USB mass storage](#usb-mass-storage); then only `help`, `version`, `reset` and `set mode gc` (retry a failed remount) are available.
+- `set mode mass` switches to [USB mass storage](#usb-mass-storage), from memory card mode only (from a gecko mode, `set mode gc` first); then only `help`, `version`, `reset` and `set mode gc` (retry a failed remount) are available.
 - `ls` lists up to 512 entries of a microSD directory and their total, `stat` shows one file or directory.
 - Card selection and filesystem commands answer `Busy: card operation in progress` while the device switches cards, writes, or serves raw microSD access to the GameCube.
+- A mode switch from memory card mode waits until the console has left the card alone for 100 ms and every write is on the microSD; until then `set mode` answers `Busy: the console is using the card, try again`. Right after the console starts, it may read the card for a minute or so.
 
 ## USB Mass Storage
 

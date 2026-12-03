@@ -110,6 +110,14 @@ int main(void) {
     run("set mode usbgecko\n");
     assert(requested == DEVICE_MODE_USBGECKO);
 
+    /* USB storage only from memory card mode: refused before any request */
+    requested = DEVICE_MODE_MC;
+    run("set mode mass\n");
+    assert(requested == DEVICE_MODE_MC);
+    mode = DEVICE_MODE_MC;
+    run("set mode mass\n");
+    assert(requested == DEVICE_MODE_USB_STORAGE);
+
     /* USB storage: only back to the card */
     mode = DEVICE_MODE_USB_STORAGE;
     requested = DEVICE_MODE_USB_STORAGE;
