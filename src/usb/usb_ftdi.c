@@ -144,9 +144,12 @@ void usb_ftdi_drv_reset(uint8_t rhport) {
     usb_ftdi_drv_init();
 }
 
+/* One packet at a time, like the chip: a longer transfer ends only on a short
+ * packet, and a host write that is a multiple of 64 bytes sends none, so its
+ * tail would wait in the buffer until the next write. */
 static void arm_out(void) {
     st.out_len = st.out_pos = 0;
-    st.out_busy = st.ep_out && usbd_edpt_xfer(0, st.ep_out, out_buf, sizeof(out_buf));
+    st.out_busy = st.ep_out && usbd_edpt_xfer(0, st.ep_out, out_buf, PACKET);
 }
 
 static void start_in(uint16_t len) {
