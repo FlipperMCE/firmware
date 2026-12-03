@@ -18,58 +18,69 @@
 ; Only bit 10 depends on the command (D: a byte waits, others: room to send),
 ; so Core 1 prepares the whole answer before the transfer and this program
 ; picks bit 10 after the 4th edge. Core 1 shows a waiting byte only after a
-; receive, recv-ready or passed alive transfer, so that "alive" reads 0x0470. Data changes right after each rising edge
-; (the host samples on the next one, ~9 PIO cycles later at 27 MHz), and every
-; out is the instruction right after its wait 1.
+; receive, recv-ready or passed alive transfer, so that "alive" reads 0x0470.
+; Data changes right after each rising edge (the host samples on the next
+; one, ~9 PIO cycles later at 27 MHz).
+;
+; C and D end after bit 10, the only bit they carry (libogc2 reads nothing
+; else): the program pushes and waits for the deselect, and the rest of a
+; 16-bit C or D reads bit 10 again. Swiss's in-game code sends both as a
+; single byte and selects again within a few bus cycles, too fast for Core 1
+; to reset a short transfer.
 ;
 ; Answer word pulled from the TX FIFO (left-aligned):
-;   31     bit 11
-;   30     bit 10 for D
-;   29     bit 10 for every other command
-;   28..19 bits 9..0
-;   18     0: DO after the 16th bit (EXI_GetID reads 0 behind the command)
-;   2..1   11: marker, see below
-; Y = 0xD (set by Core 1). The answer is pulled when the chip select falls,
-; not when it rises, so Core 1 queues it during the gap between transfers.
-; With an empty TX FIFO "pull noblock" loads X = 0: nothing to receive, no
-; room to send, so the GameCube simply retries (usb_flush() stops there).
+;   31..29 0: bits 14..12 (bit 15 is "set pins, 0")
+;   28     bit 11
+;   27     bit 10 for D
+;   26     bit 10 for every other command (C skips bit 27)
+;   25..16 bits 9..0
+;   15     0: DO after the 16th bit (EXI_GetID reads 0 behind the command)
+;   1..0   01: marker of a real answer
+; The answer is pulled when the chip select falls, not when it rises, so
+; Core 1 queues it during the gap between transfers. With an empty TX FIFO
+; "pull noblock" loads X = 3: nothing to receive, no room to send, so the
+; GameCube simply retries (usb_flush() stops there), marker 11. X = 3 is also
+; the count of the command loop. Y = 0x1C: marker 01 and command C.
 ;
-; RX FIFO, one word per transfer: received word << 16 | 16 bits of the
-; remaining answer. Its bit 15 is the marker of a pulled answer (the D path
-; shifts one bit less, which moves the marker from bits 15..14 to 14..13 but
-; leaves bit 15 set); 0 means the transfer got X. Core 1 only applies a
-; receive or send that got its own answer.
+; RX FIFO, one word per transfer, from the ISR: the marker (2 bits), then
+; the received bits. A complete transfer pushes marker << 16 | word; C and D
+; push marker << 4 | command, that is 0x1C or 0x1D (with the fill they take
+; the long way). Core 1 only applies a transfer that got its own answer.
 ;
 ; DO is driven only while selected (side-set on pindirs); a transfer of fewer
-; than 16 bits is reset by Core 1 once the chip select has risen.
+; than 16 bits other than C or D is reset by Core 1 once the chip select has
+; risen.
 .program ugk_exi
 .side_set 1 opt pindirs
 .wrap_target
 public idle:
     wait 0 gpio PIN_GC_SEL  side 0  ; deselected: DO released
     pull noblock                    ; Core 1 had the whole gap to queue it
-    set pins, 0             side 1  ; bits 15..12 read as 0
-    set x, 2
-cmd_bits:
+    set pins, 0             side 1  ; bit 15 reads as 0
+    in osr, 2                       ; the marker
+cmd_bits:                           ; edges 1..4: command bits in, bits 14..11 out
     wait 0 gpio PIN_GC_CLK
     wait 1 gpio PIN_GC_CLK
+    out pins, 1
     in pins, 1
     jmp x-- cmd_bits
-    wait 0 gpio PIN_GC_CLK
-    wait 1 gpio PIN_GC_CLK          ; 4th edge: command complete
-    out pins, 1                     ; bit 11
-    in pins, 1
-    mov x, isr
-    jmp x!=y other
-    wait 0 gpio PIN_GC_CLK
+    mov x, isr                      ; marker << 4 | command
+    jmp x!=y not_c
+    out null, 1                     ; C: its bit 10 is the next one
+    jmp bit10
+not_c:
+    jmp x-- dec
+dec:
+    jmp x!=y other                  ; marker 01 and D (0x1D - 1 == Y)
+; Every path gets here 8 cycles after the 4th edge, with the clock low
+; (4.4..8.9 cycles at 27 MHz): one wait for the 5th edge is enough.
+bit10:
     wait 1 gpio PIN_GC_CLK
-    out pins, 1                     ; bit 10 for D
-    jmp data
+    out pins, 1                     ; bit 10 for C or D
+    jmp tail                        ; complete
 other:
-    wait 0 gpio PIN_GC_CLK
     wait 1 gpio PIN_GC_CLK
     out pins, 2                     ; bit 10: one pin takes the second bit
-data:
     in pins, 1                      ; 5th bit
     set x, 10
 public data_bits:
@@ -78,9 +89,9 @@ public data_bits:
     out pins, 1                     ; bits 9..0, then 0 after the 16th edge
     in pins, 1
     jmp x-- data_bits
-    in osr, 16
+public tail:
     push noblock
-    mov x, null                     ; fill for "pull noblock"
+    set x, 3                        ; fill and command loop count
     wait 1 gpio PIN_GC_SEL
 .wrap
 
@@ -108,9 +119,9 @@ static inline void ugk_exi_program_init(PIO pio, uint sm, uint offset) {
     /* Starts waiting for the select: the first answer is queued before enabling */
     pio_sm_init(pio, sm, offset, &c);
 
-    /* X = 0 (fill), Y = 0xD (recv ready) */
-    pio_sm_exec(pio, sm, pio_encode_set(pio_x, 0));
-    pio_sm_exec(pio, sm, pio_encode_set(pio_y, 0xD));
+    /* X = 3 (fill, command loop), Y = 0x1C (marker 01, command C) */
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, 3));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, 0x1C));
 }
 
 %}

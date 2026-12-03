@@ -20,6 +20,7 @@
 - Fixed switching straight between SDGecko Mode and USB Gecko Mode, which showed "Busy".
 - Fixed FlipperMCE freezing when switching into or out of USB Storage or USB Gecko Mode: the USB stack now restarts from scratch for the new device, like sd2psXtd.
 - Fixed reads from the computer stalling in the FTDI-style USB Gecko device when a write was a multiple of 64 bytes (Swiss's USB Gecko file server stopped after the first read).
+- Fixed games booted from Swiss's USB Gecko device hanging at a black screen: Swiss's in-game code sends the send-ready and receive-ready checks as single bytes and selects again within a few bus cycles. USB Gecko Mode now ends these checks after their only meaningful bit.
 - Fixed `.flippermce/USBGeckoFTDI.ini` being ignored when its keys had no `[FTDI]` section line.
 - Fixed formatting and saving from homebrew built with current libogc2 (I/O error): every erase or write now ends with a new card interrupt, even when the console never clears the card status. Card switches by game ID after such writes no longer stay pending ("busy").
 

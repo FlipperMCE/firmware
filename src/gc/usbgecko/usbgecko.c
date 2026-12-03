@@ -27,18 +27,23 @@
 #define UGK_PIO pio0
 
 /* Answer word, see usbgecko_exi.pio */
-#define ANSWER_VALID      (1u << 31) /* bit 11: receive gets a byte */
-#define ANSWER_RECV_READY (1u << 30) /* bit 10 for D */
-#define ANSWER_ROOM       (1u << 29) /* bit 10 for the other commands */
-#define ANSWER_BYTE_SHIFT 19u        /* bits 7..0 */
-#define ANSWER_MARKER     (3u << 1)
-#define RX_MARKER         (1u << 15)
+#define ANSWER_VALID      (1u << 28) /* bit 11: receive gets a byte */
+#define ANSWER_RECV_READY (1u << 27) /* bit 10 for D */
+#define ANSWER_ROOM       (1u << 26) /* bit 10 for the other commands */
+#define ANSWER_BYTE_SHIFT 16u        /* bits 7..0 */
+#define ANSWER_MARKER     1u         /* bits 1..0 = 01; the fill has 11 */
+/* RX words: a complete transfer that got its answer, and C / D (they end
+ * after bit 10 and push only the marker and their command) */
+#define RX_REAL           (1u << 16)
+#define RX_C_DONE         (ANSWER_MARKER << 4 | CMD_SEND_READY)
+#define RX_D_DONE         (ANSWER_MARKER << 4 | CMD_RECV_READY)
 /* With no byte shown: bits 6..4 of libogc2's "alive" answer 0x0470 */
 #define IDLE_BYTE 0x70u
 
 #define CMD_ALIVE 0x9u
 #define CMD_RECV 0xAu
 #define CMD_SEND 0xBu
+#define CMD_SEND_READY 0xCu
 #define CMD_RECV_READY 0xDu
 
 /* A chip select that rose mid-transfer: reset the state machine after this */
@@ -88,12 +93,12 @@ static uint32_t __time_critical_func(next_answer)(bool show_byte) {
     return answer;
 }
 
-/* One transfer: what it did with the answer it got */
+/* One complete transfer: what it did with the answer it got */
 static void __time_critical_func(transfer_done)(uint32_t rx, uint32_t answer) {
-    const uint16_t word = (uint16_t)(rx >> 16);
+    const uint16_t word = (uint16_t)rx;
     if (word == USBGECKO_EXIT_CMD)
         exit_request = true;
-    if (!(rx & RX_MARKER))
+    if ((rx >> 16) != (RX_REAL >> 16))
         return; /* it got the fill: nothing happened */
 
     switch (word >> 12) {
@@ -120,7 +125,8 @@ static void __time_critical_func(sm_restart)(void) {
     pio_sm_clear_fifos(UGK_PIO, sm);
     pio_sm_restart(UGK_PIO, sm);
     pio_sm_exec(UGK_PIO, sm, pio_encode_mov(pio_isr, pio_null));
-    pio_sm_exec(UGK_PIO, sm, pio_encode_set(pio_x, 0));
+    pio_sm_exec(UGK_PIO, sm, pio_encode_set(pio_x, 3));
+    pio_sm_exec(UGK_PIO, sm, pio_encode_set(pio_y, 0x1C));
     pio_sm_exec(UGK_PIO, sm, pio_encode_set(pio_pindirs, 0));
     pio_sm_exec(UGK_PIO, sm, pio_encode_jmp(offset)); /* waits for the select */
 }
@@ -138,20 +144,27 @@ void __time_critical_func(usbgecko_core1_main)(void) {
     while (true) {
         if (!pio_sm_is_rx_fifo_empty(UGK_PIO, sm)) {
             const uint32_t rx = pio_sm_get(UGK_PIO, sm);
+            stuck = false;
+            if (rx == RX_C_DONE || rx == RX_D_DONE) {
+                /* A ready check: nothing moved; after D show the waiting byte */
+                answer = next_answer(rx == RX_D_DONE);
+                pio_sm_put(UGK_PIO, sm, answer);
+                continue;
+            }
             transfer_done(rx, answer);
-            if (rx & RX_MARKER) {
-                const uint32_t cmd = rx >> 28;
-                answer = next_answer(cmd == CMD_RECV || cmd == CMD_RECV_READY
-                                     || (cmd == CMD_ALIVE && !(answer & ANSWER_VALID)));
+            if ((rx >> 16) == (RX_REAL >> 16)) {
+                const uint32_t cmd = (rx >> 12) & 0xFu;
+                answer = next_answer(cmd == CMD_RECV || (cmd == CMD_ALIVE && !(answer & ANSWER_VALID)));
                 pio_sm_put(UGK_PIO, sm, answer);
             }
-            stuck = false;
             continue;
         }
 
-        /* Deselected in the middle of a transfer (fewer than 16 bits) */
+        /* Deselected in the middle of a transfer (fewer than 16 bits, not C
+         * or D): reset the state machine once the chip select stays up */
         const uint pc = pio_sm_get_pc(UGK_PIO, sm) - offset;
-        if (!gpio_get(PIN_GC_SEL) || pc <= ugk_exi_offset_idle || pc > ugk_exi_offset_data_bits + 4u) {
+        const bool mid = pc > ugk_exi_offset_idle && pc < ugk_exi_offset_tail;
+        if (!gpio_get(PIN_GC_SEL) || !mid) {
             stuck = false;
         } else if (!stuck) {
             stuck = true;
