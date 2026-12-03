@@ -42,6 +42,7 @@ static pio_t cmd_reader, dat_writer, clock_probe;
 static bool interrupt_enabled, interrupt_pending, mce_interrupt_pending;
 static uint8_t *block_buffer;
 static bool completion_scheduled;
+static uint32_t interrupt_since; /* when the pending card interrupt was raised */
 static uint32_t completion_deadline;
 static uint8_t completion_result;
 uint8_t card_state;
@@ -253,11 +254,17 @@ static void __time_critical_func(service_completion)(void) {
         completion_scheduled = false;
         card_state = (card_state & (uint8_t)~CARD_BUSY) | CARD_READY | completion_result;
         interrupt_pending = true;
+        interrupt_since = time_us_32();
         update_card_interrupt();
     }
 }
 
 static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t delay_us) {
+    /* A new erase or write releases the interrupt line, so its completion is
+     * a new edge even if the console never cleared the status (libogc2 only
+     * reads it) */
+    interrupt_pending = false;
+    update_card_interrupt();
     card_state = (card_state & (uint8_t)~CARD_READY) | CARD_BUSY;
     completion_result = result;
     completion_deadline = time_us_32() + delay_us;
@@ -274,6 +281,10 @@ static bool __time_critical_func(wait_for_deselect)(void) {
     return true;
 }
 
+/* How long a raised card interrupt holds a card switch: the host has seen
+ * its edge by then */
+#define CARD_IRQ_SEEN_US 20000u
+
 /* Claim the exit request at the command boundary, before Core 0 can cancel it.
  * Like sd2psXtd this does not wait for a deselect: a console that is switched
  * off keeps the select line low. No command byte may have arrived yet. */
@@ -283,8 +294,10 @@ static bool __time_critical_func(exit_at_idle)(void) {
 
     /* A pending MMCE INT only clears with the host's next command, and the host
      * has already seen it (the edge). Waiting for that command would delay a
-     * card switch until the game runs. An unfetched read keeps the block busy. */
-    if (interrupt_enabled && interrupt_pending)
+     * card switch until the game runs. An unfetched read keeps the block busy.
+     * A card interrupt only holds the exit briefly, until the host can have
+     * seen its edge: libogc2 reads the status but never clears it. */
+    if (interrupt_enabled && interrupt_pending && time_us_32() - interrupt_since < CARD_IRQ_SEEN_US)
         return false;
 
     critical_section_enter_blocking(&exit_crit);
