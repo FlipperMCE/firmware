@@ -82,6 +82,16 @@ int oled_init(void) {
             &oled_disp, DISPLAY_WIDTH, DISPLAY_HEIGHT, OLED_I2C_ADDR, OLED_I2C_PERIPH,
             contrast, vcomh, settings_get_display_flipped()
         );
+        if (powered) {
+            /* ssd1306_init ends with the display on, showing its RAM: noise
+             * after power-up, the last frame after a reset. sd2psXtd clears
+             * and shows right away; here frames go out from the main loop
+             * much later, so blank the RAM now, with the display dark. */
+            ssd1306_poweroff(&oled_disp);
+            ssd1306_clear(&oled_disp);
+            ssd1306_show(&oled_disp);
+            ssd1306_poweron(&oled_disp);
+        }
 #if FLIPPERMCE_OLED_DMA
         if (powered) {
             dma_channel = dma_claim_unused_channel(false);
