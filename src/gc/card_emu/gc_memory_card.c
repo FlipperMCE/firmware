@@ -639,7 +639,10 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
         }
     }
 
-    if (exclusive == gc_cardman_is_sd_mode())
+    /* Leaving exclusive mode reloads the card: off the bus, then back with
+     * INT asserted (mc_main). libogc2 keeps waiting through that (reattach),
+     * so answer only then: the host's shutdown returns with the card ready. */
+    if (exclusive == gc_cardman_is_sd_mode() && (exclusive || !gc_cardman_needs_update()))
         notify_mce();
 }
 

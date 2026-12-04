@@ -23,6 +23,7 @@
 - Fixed games booted from Swiss's USB Gecko device hanging at a black screen: Swiss's in-game code sends the send-ready and receive-ready checks as single bytes and selects again within a few bus cycles. USB Gecko Mode now ends these checks after their only meaningful bit.
 - Fixed `set mode mass` from SDGecko or USB Gecko Mode answering "Busy: card operation in progress": it now says to switch to memory card mode first. A mode switch refused while the console uses the card says so.
 - Fixed `.flippermce/USBGeckoFTDI.ini` being ignored when its keys had no `[FTDI]` section line.
+- Fixed games booted from MMCE starting while FlipperMCE still reloaded its memory card: leaving exclusive mode now completes only once the card is back, which libogc2 (Swiss) already waits for.
 - Fixed formatting and saving from homebrew built with current libogc2 (I/O error): every erase or write now ends with a new card interrupt, even when the console never clears the card status. Card switches by game ID after such writes no longer stay pending ("busy").
 
 - Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
