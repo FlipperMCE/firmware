@@ -17,9 +17,12 @@
 #define log(level, fmt, x...) LOG_PRINT(LOG_LEVEL_GC_UL, level, fmt, ##x)
 #endif
 
-// Transform and hash functions from memory card decryption
-
-#define _ROTL(v,s) (s&31 ? ((uint32_t)v<<s)|((uint32_t)v>>(0x20-s)) : v)
+/*
+ * The card's unlock scrambler, ported from the reference memory card cipher:
+ * extract_flash_id() derives the flash ID from the card serial, exnor()/
+ * exnor_1st() and bitrev() are the cipher primitives, and init_cipher()/
+ * update_cipher() seed and advance the keystream that encrypts message 2.
+ */
 
 int unlock_stage = 0;
 static uint32_t card_cipher;
@@ -28,20 +31,19 @@ static uint32_t initial_offset_u32 = 0x0;
 static uint32_t initial_length_u32 = 0x0;
 
 
-static void __time_critical_func(extract_flash_id)(uint8_t *flash_id,  uint8_t *serial, uint64_t time)
+static void __time_critical_func(extract_flash_id)(uint8_t *flash_id, uint8_t *serial, uint64_t seed)
 {
-    // Create flash_id from base_serial
-    uint64_t rand = time;
-    uint8_t chks = 0;
+    /* Derive the 12 byte flash ID from the card serial. Each byte advances an
+     * LCG (the SDK's rand: a = 0x41c64e6d, c = 0x3039), subtracts it from the
+     * serial, then advances the LCG again and clamps the state to 15 bits. */
+    uint64_t rand = seed;
 
-    for (int i = 0; i < 12; i++)
-    {
-      rand = (((rand * (uint64_t)0x0000000041c64e6dULL) + (uint64_t)0x0000000000003039ULL) >> 16);
-      chks += flash_id[i] = serial[i] - ((uint8_t)rand & 0xff);
-      rand = (((rand * (uint64_t)0x0000000041c64e6dULL) + (uint64_t)0x0000000000003039ULL) >> 16);
-      rand &= (uint64_t)0x0000000000007fffULL;
+    for (int i = 0; i < 12; i++) {
+        rand = ((rand * 0x41c64e6dULL) + 0x3039ULL) >> 16;
+        flash_id[i] = serial[i] - ((uint8_t)rand & 0xff);
+        rand = ((rand * 0x41c64e6dULL) + 0x3039ULL) >> 16;
+        rand &= 0x7fffULL;
     }
-    chks = chks ^ 0xff;
 }
 
 static uint32_t __time_critical_func(exnor_1st)(uint32_t a,uint32_t b)
@@ -112,6 +114,7 @@ static uint32_t __time_critical_func(bitrev)(uint32_t val)
 	return ret;
 }
 
+/* Seed the keystream from message 1's address and length */
 static void __time_critical_func(init_cipher)(uint32_t* cipher, uint32_t offset, uint32_t count) {
     uint32_t val = exnor_1st(offset,(count<<3)+1);
     {
@@ -127,6 +130,7 @@ static void __time_critical_func(init_cipher)(uint32_t* cipher, uint32_t offset,
     }
 }
 
+/* Advance the keystream by `count` bits (one 32 bit word between replies) */
 static void __time_critical_func(update_cipher)(uint32_t* cipher, uint32_t count) {
     uint32_t val = exnor(*cipher,count);
     {

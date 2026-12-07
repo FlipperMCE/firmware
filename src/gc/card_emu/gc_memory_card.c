@@ -199,7 +199,7 @@ static void __time_critical_func(init_pio)(void) {
     DMA_WAIT_CHAN = dma_claim_unused_channel(true);
     dma_wait_config = dma_channel_get_default_config(DMA_WAIT_CHAN);
     channel_config_set_read_increment(&dma_wait_config, false);
-    channel_config_set_write_increment(&dma_wait_config, false); // Changed to false to write to same location
+    channel_config_set_write_increment(&dma_wait_config, false); // discard every clocked byte into one scratch location
     channel_config_set_transfer_data_size(&dma_wait_config, DMA_SIZE_8);
     channel_config_set_dreq(&dma_wait_config, pio_get_dreq(pio0, cmd_reader.sm, false));
     dma_channel_configure(
@@ -214,7 +214,7 @@ static void __time_critical_func(init_pio)(void) {
     DMA_WRITE_CHAN = dma_claim_unused_channel(true);
     dma_write_config = dma_channel_get_default_config(DMA_WRITE_CHAN);
     channel_config_set_read_increment(&dma_write_config, false);
-    channel_config_set_write_increment(&dma_write_config, true); // Changed to false to write to same location
+    channel_config_set_write_increment(&dma_write_config, true); // walk the destination buffer as bytes are captured
     channel_config_set_transfer_data_size(&dma_write_config, DMA_SIZE_8);
     channel_config_set_dreq(&dma_write_config, pio_get_dreq(pio0, cmd_reader.sm, false));
     dma_channel_configure(
@@ -229,14 +229,14 @@ static void __time_critical_func(init_pio)(void) {
     DMA_BLOCK_READ_CHAN = dma_claim_unused_channel(true);
     dma_block_read_config = dma_channel_get_default_config(DMA_BLOCK_READ_CHAN);
     channel_config_set_read_increment(&dma_block_read_config, true);
-    channel_config_set_write_increment(&dma_block_read_config, false); // Changed to false to write to same location
+    channel_config_set_write_increment(&dma_block_read_config, false); // always write to the one PIO TX FIFO register
     channel_config_set_transfer_data_size(&dma_block_read_config, DMA_SIZE_8);
     channel_config_set_dreq(&dma_block_read_config, pio_get_dreq(pio0, dat_writer.sm, true));
     dma_channel_configure(
         DMA_BLOCK_READ_CHAN,                 // Channel to be configured
         &dma_block_read_config,         // The configuration we just created
-        ((uint8_t*)&pio0->txf[dat_writer.sm])+3,            // Single byte destination address
-        NULL,  // Source address
+        ((uint8_t*)&pio0->txf[dat_writer.sm])+3,            // Dest: top byte of the data writer's TX FIFO
+        NULL,  // Source buffer, set per transfer
         512,                    // Number of transfers
         false                   // Start immediately
     );
