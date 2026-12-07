@@ -16,7 +16,8 @@
     #define log(level, fmt, x...) LOG_PRINT(LOG_LEVEL_CARD_CONF, level, fmt, ##x)
 #endif
 
-#define MAX_CFG_PATH_LENGTH         (64)
+/* Two path components, plus a hyphen and a signed 32-bit channel number. */
+#define MAX_CFG_PATH_LENGTH         (sizeof("MemoryCards/GC//.bin") + 2 * (MAX_FOLDER_NAME_LENGTH - 1) + 12)
 #define CUSTOM_CARDS_CONFIG_PATH    (".flippermce/Game2Folder.ini")
 
 typedef struct {
@@ -53,9 +54,9 @@ static int parse_card_configuration(void *user, const char *section, const char 
     parse_card_config_t *ctx = user;
 
     #define MATCH(s, n) strcmp(section, s) == 0 && strcmp(name, n) == 0
-    if (MATCH("ChannelName", ctx->channel_number)) {
-        if (strlen(value) <= ctx->channel_name_max_len) {
-            strcpy(ctx->channel_name, value);
+    if (ctx->channel_number && MATCH("ChannelName", ctx->channel_number)) {
+        if (ctx->channel_name && ctx->channel_name_max_len > 0) {
+            strlcpy(ctx->channel_name, value, ctx->channel_name_max_len);
         }
     } else if (MATCH("Settings", "CardSize")) {
         uint8_t size = (uint8_t)atoi(value);
@@ -81,97 +82,69 @@ static int parse_card_configuration(void *user, const char *section, const char 
     return 1;
 }
 
-static void card_config_get_ini_name(const char* card_folder, const char* card_base, char* config_path) {
-    snprintf(config_path, MAX_CFG_PATH_LENGTH, "MemoryCards/GC/%s/%s.ini", card_folder, card_base);
-    log(LOG_TRACE, "config_path=%s\n", config_path);
+static void card_config_read_ini(const char* card_folder, const char* card_base, parse_card_config_t *ctx) {
+    char path[MAX_CFG_PATH_LENGTH];
+    int length = snprintf(path, sizeof(path), "MemoryCards/GC/%s/%s.ini", card_folder, card_base);
+    if (length < 0 || (size_t)length >= sizeof(path))
+        return;
 
+    log(LOG_TRACE, "config_path=%s\n", path);
+    int fd = sd_open(path, O_RDONLY);
+    if (fd >= 0) {
+        ini_parse_sd_file(fd, parse_card_configuration, ctx);
+        sd_close(fd);
+    }
 }
 
 void card_config_read_channel_name(const char* card_folder, const char* card_base, const char* channel_number, char* name, size_t name_max_len) {
-    char config_path[64];
-    int fd;
-
-    card_config_get_ini_name(card_folder, card_base, config_path);
-
-    fd = sd_open(config_path, O_RDONLY);
-    if (fd >= 0) {
-        parse_card_config_t ctx = {
-            .channel_number = channel_number,
-            .channel_name = name,
-            .channel_name_max_len = name_max_len,
-            .card_size = 0,
-            .max_channels = 8
-        };
-        ini_parse_sd_file(fd, parse_card_configuration, &ctx);
-        sd_close(fd);
-    }
+    parse_card_config_t ctx = {
+        .channel_number = channel_number,
+        .channel_name = name,
+        .channel_name_max_len = name_max_len,
+    };
+    card_config_read_ini(card_folder, card_base, &ctx);
 }
 
 uint8_t card_config_get_gc_cardsize(const char* card_folder, const char* card_base) {
-    char config_path[64];
-    int fd;
-    parse_card_config_t ctx = {
-        .channel_number = NULL,
-        .channel_name = NULL,
-        .channel_name_max_len = 0,
-        .card_size = 0,
-        .max_channels = 8
-    };
-
-    card_config_get_ini_name(card_folder, card_base, config_path);
-
-    fd = sd_open(config_path, O_RDONLY);
-    if (fd >= 0) {
-        ini_parse_sd_file(fd, parse_card_configuration, &ctx);
-        sd_close(fd);
-    }
+    parse_card_config_t ctx = {0};
+    card_config_read_ini(card_folder, card_base, &ctx);
     return ctx.card_size;
 }
 
 uint8_t card_config_get_max_channels(const char* card_folder, const char* card_base) {
-    char config_path[MAX_CFG_PATH_LENGTH];
-    int fd;
-    parse_card_config_t ctx = {
-        .channel_number = NULL,
-        .channel_name = NULL,
-        .channel_name_max_len = 0,
-        .card_size = 0,
-        .max_channels = 8
-    };
-
-    card_config_get_ini_name(card_folder, card_base, config_path);
-
-    fd = sd_open(config_path, O_RDONLY);
-    if (fd >= 0) {
-        log(LOG_TRACE, "config_path=%s\n", config_path);
-        ini_parse_sd_file(fd, parse_card_configuration, &ctx);
-        sd_close(fd);
-    }
-    log(LOG_TRACE, "max_channels=%d\n", ctx.max_channels);
+    parse_card_config_t ctx = {.max_channels = 8};
+    card_config_read_ini(card_folder, card_base, &ctx);
     return ctx.max_channels;
 }
 
-bool card_config_read_image(uint8_t buff[1032], const char* card_folder, const char* card_base, int chan_idx) {
-    char image_path[64];
-    int fd;
-
-    snprintf(image_path, MAX_CFG_PATH_LENGTH, "MemoryCards/GC/%s/%s-%i.bin", card_folder, card_base, chan_idx);
-    if(!sd_exists(image_path)) {
-        snprintf(image_path, MAX_CFG_PATH_LENGTH, "MemoryCards/GC/%s/%s.bin", card_folder, card_base);
-    }
-
-    fd = sd_open(image_path, O_RDONLY);
-    if (fd >= 0) {
-        sd_read(fd, buff, 1032);
-        sd_close(fd);
-        log(LOG_TRACE, "Read image %s\n", image_path);
-        return true;
-    } else {
-        memset(buff, 0, 1032);
+static bool read_image(uint8_t *buff, const char *path) {
+    int fd = sd_open(path, O_RDONLY);
+    if (fd < 0)
         return false;
-    }
+
+    int bytes_read = sd_read(fd, buff, 1032);
+    sd_close(fd);
+    if (bytes_read != 1032)
+        return false;
+
+    log(LOG_TRACE, "Read image %s\n", path);
+    return true;
 }
 
+bool card_config_read_image(uint8_t buff[1032], const char* card_folder, const char* card_base, int chan_idx) {
+    char path[MAX_CFG_PATH_LENGTH];
+
+    int length = snprintf(path, sizeof(path), "MemoryCards/GC/%s/%s-%i.bin", card_folder, card_base, chan_idx);
+    if (length >= 0 && (size_t)length < sizeof(path) && read_image(buff, path))
+        return true;
+
+    length = snprintf(path, sizeof(path), "MemoryCards/GC/%s/%s.bin", card_folder, card_base);
+    if (length >= 0 && (size_t)length < sizeof(path) && read_image(buff, path))
+        return true;
+
+    memset(buff, 0, 1032);
+    return false;
+}
 
 void card_config_get_card_folder(const char* game_id, char* card_folder, size_t card_folder_max_len) {
 

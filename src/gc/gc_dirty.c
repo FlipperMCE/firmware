@@ -8,14 +8,28 @@
 #define dirty_map bigmem.gc.dirty_map
 
 #include <hardware/sync.h>
-#include <pico/platform.h>
+#include <pico.h>
 #include <stdio.h>
+#include <string.h>
 
 spin_lock_t *gc_dirty_spin_lock;
 volatile uint32_t gc_dirty_lockout;
 int gc_dirty_activity = 0;
 
 static int num_dirty;
+
+void gc_dirty_clear(void) {
+    /* A gecko mode used the memory meanwhile (bigmem.h) */
+    num_dirty = 0;
+    memset(dirty_map, 0, sizeof(dirty_map));
+}
+
+bool gc_dirty_empty(void) {
+    gc_dirty_lock();
+    bool empty = num_dirty == 0;
+    gc_dirty_unlock();
+    return empty;
+}
 
 #define SWAP(a, b) do { \
     uint16_t tmp = a; \
@@ -125,6 +139,7 @@ void gc_dirty_task(void) {
 
             gc_dirty_lock();
             gc_dirty_mark(sector);
+            num_after = num_dirty;
             gc_dirty_unlock();
         }
     }

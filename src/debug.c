@@ -4,10 +4,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-#if WITH_GUI
 #include "oled.h"
-#endif
-#include "pico/platform.h"
+#include "pico.h"
 
 const char *log_level_str[] = {
     " ",
@@ -17,7 +15,11 @@ const char *log_level_str[] = {
     "[TRACE]"
 };
 
+#ifdef DEBUG_USB_UART
 static char debug_queue[4096];
+#else
+static char debug_queue[1]; /* nothing logs without DEBUG_USB_UART */
+#endif
 static size_t debug_read_pos, debug_write_pos;
 
 void debug_put(char c) {
@@ -55,17 +57,11 @@ void fatal(const char *format, ...) {
     va_end(args);
 
     printf("%s\n", buf);
-#if WITH_GUI
     static int fatal_reentry;
     if (!fatal_reentry) {
         fatal_reentry = 1;
-        oled_init();
-        oled_clear();
-        oled_draw_text("FATAL ERROR\n\n");
-        oled_draw_text(buf);
-        oled_show();
+        oled_show_error(buf);
     }
-#endif
 
     while (1) {
     }

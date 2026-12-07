@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include <stdbool.h>
-#include <stdio.h>
+#include <stdatomic.h>
 
 #include "pico/time.h"
 #include "pio_qspi.h"
 #include "config.h"
 #include "hardware/dma.h"
+#include "hardware/sync.h"
 
 
 int PIO_SPI_DMA_TX_CMD_CHAN = -1;
@@ -97,10 +98,9 @@ void __time_critical_func(pio_qspi_write8_dma)(const pio_spi_inst_t *spi, uint32
     io_rw_8 *txfifo = (io_rw_8 *) &spi->pio->txf[spi->sm];
     io_rw_8 *rxfifo = (io_rw_8 *) &spi->pio->rxf[spi->sm];
 
-    if (dma_channel_is_busy((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN)) printf("WARNING!!!DMA ALREADY ACTIVE!!!!!!!!!\n");
-    while (dma_active) {tight_loop_contents();};
     dma_active = true;
     dma_done_cb = cb;
+    gpio_put(spi->cs_pin, 0);
 
     pio_sm_set_pindirs_with_mask(spi->pio, spi->sm, QSPI_DAT_MASK, QSPI_DAT_MASK);
 
@@ -132,10 +132,9 @@ void __time_critical_func(pio_qspi_read8_dma)(const pio_spi_inst_t *spi, uint32_
     io_rw_8 *txfifo = (io_rw_8 *) &spi->pio->txf[spi->sm];
     io_rw_8 *rxfifo = (io_rw_8 *) &spi->pio->rxf[spi->sm];
 
-    if (dma_active) printf("WARNING!!!DMA ALREADY ACTIVE!!!!!!!!!\n");
-    while (dma_active) {tight_loop_contents();};
     dma_active = true;
     dma_done_cb = cb;
+    gpio_put(spi->cs_pin, 0);
 
     pio_sm_set_pindirs_with_mask(spi->pio, spi->sm, QSPI_DAT_MASK, QSPI_DAT_MASK);
 
@@ -175,15 +174,16 @@ static void __time_critical_func(dma_rx_done)(void) {
     if (dma_channel_get_irq0_status((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN)) {
         dma_channel_acknowledge_irq0((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN);
         gpio_put(PSRAM_CS, 1);
-        //dma_unclaim_mask(1 << PIO_SPI_DMA_TX_DATA_CHAN | 1 << PIO_SPI_DMA_TX_CMD_CHAN | 1 << PIO_SPI_DMA_RX_DATA_CHAN | 1 << PIO_SPI_DMA_RX_CMD_CHAN );
-
-        dma_active = false;
         if (dma_done_cb)
             dma_done_cb();
+
+        /* The next transfer can start only after CS and the callback are done. */
+        atomic_thread_fence(memory_order_release);
+        dma_active = false;
     }
 }
 
-bool __time_critical_func(pio_qspi_dma_active)() {
+bool __time_critical_func(pio_qspi_dma_active)(void) {
     return dma_active;
 }
 

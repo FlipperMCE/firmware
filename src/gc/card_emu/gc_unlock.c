@@ -5,10 +5,11 @@
 #include "card_emu/gc_mc_data_interface.h"
 #include "gc_memory_card.h"
 #include "gc_mc_internal.h"
+#include "util.h"
 #include "hardware/dma.h"
 #include "hardware/pio.h"
 #include "hardware/timer.h"
-#include "pico/platform.h"
+#include "pico.h"
 
 #if LOG_LEVEL_GC_UL == 0
 #define log(x...)
@@ -16,32 +17,33 @@
 #define log(level, fmt, x...) LOG_PRINT(LOG_LEVEL_GC_UL, level, fmt, ##x)
 #endif
 
-// Transform and hash functions from memory card decryption
-
-#define _ROTL(v,s) (s&31 ? ((uint32_t)v<<s)|((uint32_t)v>>(0x20-s)) : v)
+/*
+ * The card's unlock scrambler, ported from the reference memory card cipher:
+ * extract_flash_id() derives the flash ID from the card serial, exnor()/
+ * exnor_1st() and bitrev() are the cipher primitives, and init_cipher()/
+ * update_cipher() seed and advance the keystream that encrypts message 2.
+ */
 
 int unlock_stage = 0;
 static uint32_t card_cipher;
 
 static uint32_t initial_offset_u32 = 0x0;
 static uint32_t initial_length_u32 = 0x0;
-static uint32_t msg3_len_u32 = 0x0;
 
 
-static void __time_critical_func(extract_flash_id)(uint8_t *flash_id,  uint8_t *serial, uint64_t time)
+static void __time_critical_func(extract_flash_id)(uint8_t *flash_id, uint8_t *serial, uint64_t seed)
 {
-    // Create flash_id from base_serial
-    uint64_t rand = time;
-    uint8_t chks = 0;
+    /* Derive the 12 byte flash ID from the card serial. Each byte advances an
+     * LCG (the SDK's rand: a = 0x41c64e6d, c = 0x3039), subtracts it from the
+     * serial, then advances the LCG again and clamps the state to 15 bits. */
+    uint64_t rand = seed;
 
-    for (int i = 0; i < 12; i++)
-    {
-      rand = (((rand * (uint64_t)0x0000000041c64e6dULL) + (uint64_t)0x0000000000003039ULL) >> 16);
-      chks += flash_id[i] = serial[i] - ((uint8_t)rand & 0xff);
-      rand = (((rand * (uint64_t)0x0000000041c64e6dULL) + (uint64_t)0x0000000000003039ULL) >> 16);
-      rand &= (uint64_t)0x0000000000007fffULL;
+    for (int i = 0; i < 12; i++) {
+        rand = ((rand * 0x41c64e6dULL) + 0x3039ULL) >> 16;
+        flash_id[i] = serial[i] - ((uint8_t)rand & 0xff);
+        rand = ((rand * 0x41c64e6dULL) + 0x3039ULL) >> 16;
+        rand &= 0x7fffULL;
     }
-    chks = chks ^ 0xff;
 }
 
 static uint32_t __time_critical_func(exnor_1st)(uint32_t a,uint32_t b)
@@ -112,6 +114,7 @@ static uint32_t __time_critical_func(bitrev)(uint32_t val)
 	return ret;
 }
 
+/* Seed the keystream from message 1's address and length */
 static void __time_critical_func(init_cipher)(uint32_t* cipher, uint32_t offset, uint32_t count) {
     uint32_t val = exnor_1st(offset,(count<<3)+1);
     {
@@ -127,6 +130,7 @@ static void __time_critical_func(init_cipher)(uint32_t* cipher, uint32_t offset,
     }
 }
 
+/* Advance the keystream by `count` bits (one 32 bit word between replies) */
 static void __time_critical_func(update_cipher)(uint32_t* cipher, uint32_t count) {
     uint32_t val = exnor(*cipher,count);
     {
@@ -142,181 +146,94 @@ static void __time_critical_func(update_cipher)(uint32_t* cipher, uint32_t count
     }
 }
 
-void __time_critical_func(mc_unlock_stage_0)(uint32_t offset_u32) {
+/*
+ * Unlock (__dounlock in the CARD library): four reads (0x52) of the locked
+ * card, each the command, four address bytes, the latency filler and then the
+ * bytes the host reads.
+ *
+ * 1. Address 0x7FEC8000..0x7FECF000, 4..32 bytes read. Address and length
+ *    seed the card's cipher; what the card returns does not matter.
+ * 2. Address 0, length + 20 bytes read. The first 20 bytes: the flash ID (12
+ *    bytes, derived from the serial in the card header) and an 8 byte
+ *    challenge, encrypted with the cipher. The host keeps the flash ID (SRAM,
+ *    later checked against the card header) and sends the challenge to its DSP.
+ * 3, 4. Addresses derived from the DSP's answer. A real card checks them; the
+ *    host checks nothing it reads back, only that the card is unlocked after.
+ *
+ * Message 1 is recognised by its address, so an unlock the host starts over
+ * always starts over here too. The reads that follow it are messages 2 to 4;
+ * any other command in between ends the unlock (mc_main_loop).
+ * The message 2 reply must be ready within the latency filler (64 us at
+ * 16 MHz): the flash ID is therefore worked out during message 1.
+ */
+
+static uint8_t card_flash_id[12] __attribute__((aligned(4)));
+
+/* Message 1, called with the latency DMA running */
+void __time_critical_func(mc_unlock_start)(uint32_t address) {
     uint8_t _;
-    initial_offset_u32 = offset_u32;
+    initial_offset_u32 = address;
     initial_length_u32 = 0U;
+    unlock_stage = 0;
 
-    // Request Page 0 already for 2nd stage
     gc_mc_data_interface_setup_read_page(0, false);
+    volatile gc_mcdi_page_t *page = gc_mc_data_interface_get_page();
+    gc_mc_data_interface_wait_for_byte(20);
+    extract_flash_id(card_flash_id, (uint8_t *)page->data, swap64(*(uint64_t *)&page->data[12]));
 
-    while (dma_channel_is_busy(DMA_WAIT_CHAN)); // Wait for DMA to complete
-
-    while (gc_receive(&_) != RECEIVE_RESET) {
+    if (!gc_mc_wait_dma(DMA_WAIT_CHAN) || reset)
+        return;
+    while (gc_receive(&_) != RECEIVE_RESET)
         initial_length_u32++;
-    }
 
     unlock_stage = 1;
 }
 
-// readArrayUnlock len is 4..32
-// readArrayUnlock address is 0x7FEC8000..0x7FECF000
-
-void __time_critical_func(mc_unlock)(void) {
-    uint8_t offset[4] = { 0x00, 0x00, 0x00, 0x00 };
-    uint32_t offset_u32 = 0U;
+/* Message 2: flash ID and challenge, encrypted */
+static void __time_critical_func(unlock_send_flash_id)(void) {
     uint8_t _;
-
-    if (unlock_stage == 0) {
-        gc_receiveOrNextCmd(&offset[0]);
-        gc_receiveOrNextCmd(&offset[1]);
-        gc_receiveOrNextCmd(&offset[2]);
-        gc_receiveOrNextCmd(&offset[3]);
-
-        dma_channel_start(DMA_WAIT_CHAN);
-        //log(LOG_TRACE, "Starting Unlock\n");
-
-        offset_u32 = ((offset[0] << 29) & 0x60000000) | ((offset[1] << 21) & 0x1FE00000) | ((offset[2] << 19) & 0x00180000) | ((offset[3] << 12) & 0x0007F000);
-
-        mc_unlock_stage_0(offset_u32);
-
-
-    } else if (unlock_stage == 1) {
-        uint32_t a,b,c, d, e;
-        uint8_t len = 0U;
-        uint8_t *a_pu8 = (uint8_t*)&a,
-                *b_pu8 = (uint8_t*)&b,
-                *c_pu8 = (uint8_t*)&c,
-                *d_pu8 = (uint8_t*)&d,
-                *e_pu8 = (uint8_t*)&e;
-        uint8_t flash_id[12] = {0x00};
-        unlock_stage++;
-        gc_receiveOrNextCmd(&offset[1]);
-        gc_receiveOrNextCmd(&offset[0]);
-        offset_u32 = ((offset[1] << 24) & 0xFF000000) | ((offset[0] << 16) & 0x00FF0000);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-
-        dma_channel_start(DMA_WAIT_CHAN);
-
-
-        log(LOG_TRACE, "Unlock Msg2: Decoded Offset is %08x / %02x\n", initial_offset_u32, initial_length_u32);
-        init_cipher(&card_cipher, initial_offset_u32, initial_length_u32);
-
-        log(LOG_TRACE, "Unlock Msg2: Initial Cipher is %08x\n", card_cipher);
-
-        volatile gc_mcdi_page_t *page = gc_mc_data_interface_get_page();
-        gc_mc_data_interface_wait_for_byte(20);
-        extract_flash_id(flash_id,page->data, swap64(*(uint64_t*)(&page->data[12])));
-
-        a = swap32(((uint32_t*)flash_id)[0]) ^ card_cipher;
-        update_cipher(&card_cipher, 32);
-        b = swap32(((uint32_t*)flash_id)[1]) ^ card_cipher;
-        update_cipher(&card_cipher, 32);
-        c = swap32(((uint32_t*)flash_id)[2]) ^ card_cipher;
-        log(LOG_TRACE, "Unlock Msg2: Last serial cipher is %08x\n", card_cipher);
-
-        // Use 0x00s as challenge - card is not verifying cube any way
-        update_cipher(&card_cipher, 32);
-        d = 0x00000000 ^ card_cipher;
-        update_cipher(&card_cipher, 32);
-        e = 0x00000000 ^ card_cipher;
-
-        while (dma_channel_is_busy(DMA_WAIT_CHAN)) {tight_loop_contents();}; // Wait for DMA to complete
-
-        gc_mc_respond(a_pu8[3]);
-        gc_mc_respond(a_pu8[2]);
-        gc_mc_respond(a_pu8[1]);
-        gc_mc_respond(a_pu8[0]);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_mc_respond(b_pu8[3]);
-        gc_mc_respond(b_pu8[2]);
-        gc_mc_respond(b_pu8[1]);
-        gc_mc_respond(b_pu8[0]);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_mc_respond(c_pu8[3]);
-        gc_mc_respond(c_pu8[2]);
-        gc_mc_respond(c_pu8[1]);
-        gc_mc_respond(c_pu8[0]);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_mc_respond(d_pu8[3]);
-        gc_mc_respond(d_pu8[2]);
-        gc_mc_respond(d_pu8[1]);
-        gc_mc_respond(d_pu8[0]);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_mc_respond(e_pu8[3]);
-        gc_mc_respond(e_pu8[2]);
-        gc_mc_respond(e_pu8[1]);
-        gc_mc_respond(e_pu8[0]);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-        gc_receiveOrNextCmd(&_);
-
-        while (gc_receive(&_) != RECEIVE_RESET) {
-            len++;
-        }
-        update_cipher(&card_cipher,((len + GC_MC_LATENCY_CYCLES) << 3) + 1);
-
-        log(LOG_TRACE, "Unlock Msg2: Serial is %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x  \n",
-            flash_id[0], flash_id[1], flash_id[2], flash_id[3],
-            flash_id[4], flash_id[5], flash_id[6], flash_id[7],
-            flash_id[8], flash_id[9], flash_id[10], flash_id[11]);
-        log(LOG_TRACE, "\n");
-
-        /*log(LOG_TRACE, "Unlock Msg2: Flash ID is ");
-        for (int i = 0; i < 12; i++)
-            log(LOG_TRACE, "%02x ", flash_id[i]);
-        log(LOG_TRACE, "\n");*/
-        log(LOG_TRACE, "Unlock Msg2: Unlock: %08x / %u\n", offset_u32, len);
-        log(LOG_TRACE, "Unlock Msg2: Last cipher is %08x\n", card_cipher);
-        log(LOG_TRACE, "Unlock Msg2: Key is %08x %08x %08x %08x %08x - len %u \n", a, b, c, d, e, len);
-    } else if (unlock_stage == 2) {
-        /*uint8_t len = 0;
-        gc_receiveOrNextCmd(&offset[3]);
-        gc_receiveOrNextCmd(&offset[2]);
-        offset_u32 = ((offset[3] << 24) & 0xFF000000) | ((offset[2] << 16) & 0x00FF0000);
-        gc_receiveOrNextCmd(&offset[1]);
-        gc_receiveOrNextCmd(&offset[0]);
-        dma_channel_start(DMA_WAIT_CHAN);
-
-        while (dma_channel_is_busy(DMA_WAIT_CHAN)); // Wait for DMA to complete
-
-        gc_mc_respond(0xFF);
-        while(gc_receive(&_) != RECEIVE_RESET) {
-        len++;
-        }
-        msg3_len_u32 = len;
-        log(LOG_TRACE, "Unlock Msg3: Raw: %08x / %u\n", *(uint32_t*)offset, len);
-
-        log(LOG_TRACE, "Unlock Msg3: Unlock: %08x / %u\n", offset_u32, len);*/
-        unlock_stage++;
-
-    } else {
-        /*
-        gc_receiveOrNextCmd(&offset[3]);
-        gc_receiveOrNextCmd(&offset[2]);
-        offset_u32 = ((offset[3] << 24) & 0xFF000000) | ((offset[2] << 16) & 0x00FF0000);
-        //gc_receiveOrNextCmd(&offset[1]);
-        //gc_receiveOrNextCmd(&offset[0]);
-        //dma_channel_start(DMA_WAIT_CHAN);*/
-
-        card_state = 0x41;
-        unlock_stage = 0;
-        //while (dma_channel_is_busy(DMA_WAIT_CHAN)); // Wait for DMA to complete
+    /* The challenge is zeros: the card does not check the console */
+    uint32_t reply[5] = {
+        swap32(((uint32_t *)card_flash_id)[0]),
+        swap32(((uint32_t *)card_flash_id)[1]),
+        swap32(((uint32_t *)card_flash_id)[2]),
+        0,
+        0,
+    };
+    init_cipher(&card_cipher, initial_offset_u32, initial_length_u32);
+    for (int i = 0; i < 5; i++) {
+        if (i > 0)
+            update_cipher(&card_cipher, 32);
+        reply[i] ^= card_cipher;
     }
-    return;
 
+    if (!gc_mc_wait_dma(DMA_WAIT_CHAN) || reset)
+        return;
+
+    for (int i = 0; i < 5; i++) {
+        gc_mc_respond((uint8_t)(reply[i] >> 24));
+        gc_mc_respond((uint8_t)(reply[i] >> 16));
+        gc_mc_respond((uint8_t)(reply[i] >> 8));
+        gc_mc_respond((uint8_t)reply[i]);
+        for (int j = 0; j < 4; j++)
+            gc_receiveOrNextCmd(&_);
+    }
+}
+
+/* Messages 2 to 4, called with the latency DMA running */
+void __time_critical_func(mc_unlock_continue)(void) {
+    switch (unlock_stage) {
+        case 1:
+            unlock_send_flash_id();
+            unlock_stage = 2;
+            break;
+        case 2:
+            unlock_stage = 3;
+            break;
+        default:
+            card_state |= CARD_UNLOCKED | CARD_READY;
+            unlock_stage = 0;
+            log(LOG_TRACE, "Unlocked\n");
+            break;
+    }
 }

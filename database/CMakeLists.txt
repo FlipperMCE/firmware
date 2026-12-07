@@ -10,7 +10,7 @@ add_custom_target(gamedbobjs_gc ALL
                         -D SYSTEM=gc
                         -P ${CMAKE_CURRENT_SOURCE_DIR}/db_obj_builder.cmake
                     VERBATIM
-                    BYPRODUCTS ${GAMEDB_PS2_OBJ})
+                    BYPRODUCTS ${GAMEDB_GC_OBJ})
 
 add_dependencies(gamedb gamedbobjs_gc)
 

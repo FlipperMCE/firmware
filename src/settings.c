@@ -3,6 +3,7 @@
 #include <gc/gc_cardman.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "debug.h"
@@ -40,18 +41,27 @@ typedef struct {
 #define SETTINGS_VERSION_MAGIC             (0xAACF0000)
 #define SETTINGS_GC_FLAGS_CARD_RESTORE     (0b0000001)
 #define SETTINGS_GC_FLAGS_GAME_ID          (0b0000010)
-#define SETTINGS_GC_FLAGS_ENC              (0b0000100)  // Card Encoding Default is Japanese
+#define SETTINGS_GC_FLAGS_ENC              (0b0000100)  // Set for Japanese encoding
 #define SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY (0b0000010)
-#define SETTINGS_SYS_FLAGS_SHOW_INFO       (0b0000100)
+/* Bit 2 is reserved for compatibility with older flash records. */
+#define SETTINGS_SYS_FLAGS_DIM_SHIFT       3u
+#define SETTINGS_SYS_FLAGS_DIM_MASK        (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
+#define SETTINGS_SYS_FLAGS_TAP_CARD        (1u << 5)
+#define SETTINGS_SYS_FLAGS_SDGECKO         (1u << 6) /* SDGecko Mode instead of memory card */
+#define SETTINGS_SYS_FLAGS_USBGECKO        (1u << 7) /* USB Gecko Mode instead of memory card */
+#define SETTINGS_SYS_FLAGS_START_MODE      (SETTINGS_SYS_FLAGS_SDGECKO | SETTINGS_SYS_FLAGS_USBGECKO)
 
 _Static_assert(sizeof(settings_t) == 48, "unexpected padding in the settings structure");
 
 static settings_t settings;
 static serialized_settings_t serialized_settings;
 static const char settings_path[] = "/.flippermce/settings.ini";
+/* Existing records have zero in these bits, which selects the default. */
+static const uint8_t display_dim_delays[] = {20, 0, 10, 60};
 
 static void settings_update_part(void *settings_ptr, uint32_t sz);
 static void settings_serialize(void);
+static void settings_write_flash(void *settings_ptr, uint32_t sz);
 
 static int parse_card_configuration(void *user, const char *section, const char *name, const char *value) {
     serialized_settings_t* _s = user;
@@ -65,7 +75,7 @@ static int parse_card_configuration(void *user, const char *section, const char 
         && DIFFERS(value, ((_s->gc_flags & SETTINGS_GC_FLAGS_GAME_ID) > 0))) {
         _s->gc_flags ^= SETTINGS_GC_FLAGS_GAME_ID;
     } else if (MATCH("GC", "Encoding")
-        && (strcmp(value, "JAP") != 0) != ((_s->gc_flags & SETTINGS_GC_FLAGS_ENC) > 0)) {
+        && (strcmp(value, "JAP") == 0) != ((_s->gc_flags & SETTINGS_GC_FLAGS_ENC) > 0)) {
         _s->gc_flags ^= SETTINGS_GC_FLAGS_ENC;
     } else if (MATCH("GC", "CardSize")) {
         int size = atoi(value);
@@ -83,9 +93,6 @@ static int parse_card_configuration(void *user, const char *section, const char 
     } else if (MATCH("General", "FlippedScreen")
         && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0))) {
         _s->sys_flags ^= SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY;
-    } else if (MATCH("General", "ShowInfo")
-        && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_SHOW_INFO) > 0))) {
-        _s->sys_flags ^= SETTINGS_SYS_FLAGS_SHOW_INFO;
     }
     #undef MATCH
     return 1;
@@ -110,7 +117,7 @@ static void settings_deserialize(void) {
             settings.gc_flags       = newSettings.gc_flags;
             settings.gc_cardsize    = newSettings.gc_cardsize;
 
-            wear_leveling_write(0, &settings, sizeof(settings));
+            settings_write_flash(&settings, sizeof(settings));
         }
     }
 }
@@ -120,14 +127,14 @@ static void settings_serialize(void) {
     // Only serialize if required
     if (serialized_settings.gc_cardsize == settings.gc_cardsize &&
         serialized_settings.gc_flags == settings.gc_flags &&
-        serialized_settings.sys_flags == settings.sys_flags) {
+        ((serialized_settings.sys_flags ^ settings.sys_flags) & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) == 0) {
         return;
     }
 
     if (!sd_exists("/.flippermce/")) {
         sd_mkdir("/.flippermce/");
     }
-    fd = sd_open(settings_path, O_RDWR | O_CREAT);
+    fd = sd_open(settings_path, O_RDWR | O_CREAT | O_TRUNC);
     if (fd >= 0) {
         printf("Serializing Settings\n");
         char line_buffer[256] = { 0x0 };
@@ -135,15 +142,13 @@ static void settings_serialize(void) {
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "FlippedScreen=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0) ? "ON" : "OFF");
         sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "ShowInfo=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_SHOW_INFO) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "[GC]\n");
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "CardRestore=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_CARD_RESTORE) > 0) ? "ON" : "OFF");
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "GameID=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_GAME_ID) > 0) ? "ON" : "OFF");
         sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "Encoding=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_GAME_ID) > 0) ? "JAP" : "WORLD");
+        written = (size_t)snprintf(line_buffer, 256, "Encoding=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_ENC) > 0) ? "JAP" : "WORLD");
         sd_write(fd, line_buffer, written);
         written = (size_t)snprintf(line_buffer, 256, "CardSize=%u\n", settings.gc_cardsize);
         sd_write(fd, line_buffer, written);
@@ -198,12 +203,17 @@ void settings_init(void) {
     settings_load_sd();
 }
 
-static void settings_update_part(void *settings_ptr, uint32_t sz) {
-    if (multicore_lockout_victim_is_initialized(1))
-       multicore_lockout_start_blocking();
+static void settings_write_flash(void *settings_ptr, uint32_t sz) {
+    bool lockout = multicore_lockout_victim_is_initialized(1);
+    if (lockout)
+        multicore_lockout_start_blocking();
     wear_leveling_write((uint32_t)((uint8_t*)settings_ptr - (uint8_t*)&settings), settings_ptr, sz);
-    if (multicore_lockout_victim_is_initialized(1))
+    if (lockout)
         multicore_lockout_end_blocking();
+}
+
+static void settings_update_part(void *settings_ptr, uint32_t sz) {
+    settings_write_flash(settings_ptr, sz);
     settings_serialize();
 }
 
@@ -302,6 +312,11 @@ uint8_t settings_get_display_timeout() {
     return settings.display_timeout;
 }
 
+uint8_t settings_get_display_dim_timeout(void) {
+    unsigned index = (settings.sys_flags & SETTINGS_SYS_FLAGS_DIM_MASK) >> SETTINGS_SYS_FLAGS_DIM_SHIFT;
+    return display_dim_delays[index];
+}
+
 uint8_t settings_get_display_contrast() {
     return settings.display_contrast;
 }
@@ -314,13 +329,50 @@ bool settings_get_display_flipped() {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY);
 }
 
-bool settings_get_show_info() {
-    return (settings.sys_flags & SETTINGS_SYS_FLAGS_SHOW_INFO);
+device_mode_t settings_get_start_mode(void) {
+    switch (settings.sys_flags & SETTINGS_SYS_FLAGS_START_MODE) {
+        case SETTINGS_SYS_FLAGS_SDGECKO: return DEVICE_MODE_SDGECKO;
+        case SETTINGS_SYS_FLAGS_USBGECKO: return DEVICE_MODE_USBGECKO;
+        case SETTINGS_SYS_FLAGS_START_MODE: return DEVICE_MODE_USBGECKO_FTDI; /* both bits */
+        default: return DEVICE_MODE_MC;
+    }
+}
+
+void settings_set_start_mode(device_mode_t mode) {
+    uint8_t flags = 0;
+    if (mode == DEVICE_MODE_SDGECKO)
+        flags = SETTINGS_SYS_FLAGS_SDGECKO;
+    else if (mode == DEVICE_MODE_USBGECKO)
+        flags = SETTINGS_SYS_FLAGS_USBGECKO;
+    else if (mode == DEVICE_MODE_USBGECKO_FTDI)
+        flags = SETTINGS_SYS_FLAGS_START_MODE;
+    if ((settings.sys_flags & SETTINGS_SYS_FLAGS_START_MODE) != flags) {
+        settings.sys_flags = (uint8_t)((settings.sys_flags & ~SETTINGS_SYS_FLAGS_START_MODE) | flags);
+        SETTINGS_UPDATE_FIELD(sys_flags);
+    }
+}
+
+bool settings_get_tap_switches_card(void) {
+    return (settings.sys_flags & SETTINGS_SYS_FLAGS_TAP_CARD) != 0;
 }
 
 void settings_set_display_timeout(uint8_t display_timeout) {
     settings.display_timeout = display_timeout;
     SETTINGS_UPDATE_FIELD(display_timeout);
+}
+
+void settings_set_display_dim_timeout(uint8_t timeout) {
+    if (timeout == settings_get_display_dim_timeout())
+        return;
+
+    for (unsigned index = 0; index < sizeof(display_dim_delays); ++index) {
+        if (display_dim_delays[index] == timeout) {
+            unsigned flags = settings.sys_flags & ~SETTINGS_SYS_FLAGS_DIM_MASK;
+            settings.sys_flags = (uint8_t)(flags | (index << SETTINGS_SYS_FLAGS_DIM_SHIFT));
+            SETTINGS_UPDATE_FIELD(sys_flags);
+            return;
+        }
+    }
 }
 
 void settings_set_display_contrast(uint8_t display_contrast) {
@@ -339,8 +391,9 @@ void settings_set_display_flipped(bool flipped) {
     SETTINGS_UPDATE_FIELD(sys_flags);
 }
 
-void settings_set_show_info(bool show) {
-    if (show != settings_get_show_info())
-        settings.sys_flags ^= SETTINGS_SYS_FLAGS_SHOW_INFO;
-    SETTINGS_UPDATE_FIELD(sys_flags);
+void settings_set_tap_switches_card(bool switches_card) {
+    if (switches_card != settings_get_tap_switches_card()) {
+        settings.sys_flags ^= SETTINGS_SYS_FLAGS_TAP_CARD;
+        SETTINGS_UPDATE_FIELD(sys_flags);
+    }
 }

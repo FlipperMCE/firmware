@@ -1,20 +1,13 @@
 #include <hardware/gpio.h>
 #include <stdio.h>
-#include "hardware/watchdog.h"
-
-#include "mmceman/gc_mmceman.h"
 #include "pico/stdio.h"
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
-#include "pico/multicore.h"
 #include "hardware/clocks.h"
 #include "hardware/structs/bus_ctrl.h"
 
-#if WITH_GUI
-#include "oled.h"
-#include "gui.h"
-#endif
 #include "input.h"
+#include "serial_input.h"
 #include "config.h"
 #include "debug.h"
 #include "pico/time.h"
@@ -23,13 +16,14 @@
 #include "version/version.h"
 #include "psram/psram.h"
 
-#include "card_emu/gc_memory_card.h"
-//#include "mmceman/gc_mmceman.h"
-//#include "mmceman/gc_mmceman_commands.h"
-#include "gc_cardman.h"
 #include "gc.h"
+#include "gui.h"
+#include "oled.h"
+#include "gecko_mode.h"
 
 #include "game_db/game_db.h"
+#include "usb_mass.h"
+#include "usb_session.h"
 
 /* reboot to bootloader if either button is held on startup
    to make the device easier to flash when assembled inside case */
@@ -60,41 +54,6 @@ static void debug_task(void) {
             break;
         }
     }
-#if DEBUG_USB_UART
-    int charin = getchar_timeout_us(0);
-    if ((charin != PICO_ERROR_TIMEOUT) && (charin > 0x20) && (charin < 0x7A)) {
-        QPRINTF("Got %c Input\n", charin);
-
-        char in[3] = {0};
-        in[0] = (char)charin;
-        in[1] = (char)getchar_timeout_us(1000*1000*3);
-        in[2] = (char)getchar_timeout_us(1000*1000*3);
-        if (in[0] == 'b') {
-            if ((in[1] == 'l') && (in[2] == 'r')) {
-                QPRINTF("Resetting to Bootloader");
-                reset_usb_boot(0, 0);
-            }
-        } else if (in[0] == 'r') {
-            if ((in[1] == 'r') && (in[2] == 'r')) {
-                QPRINTF("Resetting");
-                watchdog_reboot(0, 0, 0);
-            }
-        }
-        else if (in[0] == 'c') {
-            if ((in[1] == 'h') && (in[2] == '+')) {
-                DPRINTF("Received Channel Up!\n");
-                gc_mmceman_next_ch(false);
-            } else if ((in[1] == 'h') && (in[2] == '-')) {
-                DPRINTF("Received Channel Down!\n");
-                gc_mmceman_prev_ch(false);
-            } else if (in[1] == '+') {
-                gc_mmceman_next_idx(false);
-            } else if (in[1] == '-') {
-               gc_mmceman_prev_idx(false);
-            }
-        }
-    }
-#endif
 }
 
 
@@ -110,11 +69,8 @@ int main() {
     set_sys_clock_khz(mhz * 1000U, true);
     clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS, mhz * 1000000, mhz * 1000000);
 
-#if DEBUG_USB_UART
-    stdio_usb_init();
-#else
-    //stdio_uart_init_full(UART_PERIPH, UART_BAUD, UART_TX, UART_RX);
-#endif
+    usb_session_init();
+    usb_session_task();
 
     /* set up core1 as high priority bus access */
     bus_ctrl_hw->priority |= BUSCTRL_BUS_PRIORITY_PROC1_BITS;
@@ -125,20 +81,24 @@ int main() {
     printf("FlipperMCE HW Variant: %s\n", flippermce_variant);
 
     settings_init();
+    usb_session_task();
 
     psram_init();
 #if !FLIPPER
     game_db_init();
 #endif
 
-
+    gc_init();
+    gecko_mode_boot();
     while (1) {
-        gc_init();
-        while (1) {
-            debug_task();
-            if (!gc_task())
-                break;
-        }
-        gc_deinit();
+        debug_task();
+        usb_session_task();
+        usb_mass_task();
+        gc_task();
+        gecko_mode_task();
+        gui_task();
+        input_task();
+        oled_task();
+        serial_input_task();
     }
 }

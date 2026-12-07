@@ -226,7 +226,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'bw_image.bin';
+      a.download = 'splash.bin';
       document.body.appendChild(a);
       a.click();
       setTimeout(() => {
@@ -565,14 +565,13 @@
     updateLabels();
 
     // Download UF2 handler
-    let logoUf2 = null;
     document.getElementById('downloadUf2Btn').addEventListener('click', function () {
       const colorTable = new Uint8Array(COLOR_TABLE);
       const bin = getBWBinaryArray();
       const full = new Uint8Array(colorTable.length + bin.length);
       full.set(colorTable, 0);
       full.set(bin, colorTable.length);
-      logoUf2 = payloadToUf2(full.buffer);
+      const logoUf2 = payloadToUf2(full.buffer);
       const blob = new Blob([logoUf2], { type: 'application/octet-stream' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -588,7 +587,29 @@
 
     // Firmware UF2 upload and combine logic
     let uploadedFirmwareUf2 = null;
+    let selectedFirmware = null;
     const firmwareDropzone = document.getElementById('firmwareDropzone');
+    const firmwareDropzonePrompt = firmwareDropzone.textContent;
+
+    async function loadFirmware(file) {
+      selectedFirmware = file;
+      uploadedFirmwareUf2 = null;
+      firmwareDropzone.textContent = firmwareDropzonePrompt;
+      if (!file.name.toLowerCase().endsWith('.uf2')) {
+        alert('Please select a FlipperMCE UF2 firmware file.');
+        return;
+      }
+      try {
+        const buffer = await file.arrayBuffer();
+        if (selectedFirmware !== file) return;
+        validateFirmwareUf2(buffer);
+        uploadedFirmwareUf2 = buffer;
+        firmwareDropzone.textContent = 'Firmware UF2 uploaded: ' + file.name;
+      } catch (error) {
+        if (selectedFirmware === file) alert(error.message);
+      }
+    }
+
     firmwareDropzone.addEventListener('dragover', function(e) {
       e.preventDefault();
       firmwareDropzone.style.borderColor = '#2d8cf0';
@@ -603,17 +624,7 @@
       firmwareDropzone.style.borderColor = '#6cb6ff';
       firmwareDropzone.style.background = '#232a36';
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        const file = e.dataTransfer.files[0];
-        if (!file.name.endsWith('.uf2')) {
-          alert('Please drop a UF2 firmware file.');
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = function(ev) {
-          uploadedFirmwareUf2 = ev.target.result;
-          firmwareDropzone.textContent = 'Firmware UF2 uploaded: ' + file.name;
-        };
-        reader.readAsArrayBuffer(file);
+        loadFirmware(e.dataTransfer.files[0]);
       }
     });
     // Optional: click to select file
@@ -624,13 +635,7 @@
       input.style.display = 'none';
       input.onchange = function(e) {
         const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = function(ev) {
-          uploadedFirmwareUf2 = ev.target.result;
-          firmwareDropzone.textContent = 'Firmware UF2 uploaded: ' + file.name;
-        };
-        reader.readAsArrayBuffer(file);
+        if (file) loadFirmware(file);
       };
       document.body.appendChild(input);
       input.click();
@@ -647,10 +652,13 @@
       const full = new Uint8Array(colorTable.length + bin.length);
       full.set(colorTable, 0);
       full.set(bin, colorTable.length);
-      const logoUf2 = payloadToUf2(full.buffer);
-
-      // Merge using uf2.js
-      const merged = mergeUf2Files(uploadedFirmwareUf2, logoUf2.buffer);
+      let merged;
+      try {
+        merged = combineFirmwareAndSplash(uploadedFirmwareUf2, full.buffer);
+      } catch (error) {
+        alert(error.message);
+        return;
+      }
       const blob = new Blob([merged], { type: 'application/octet-stream' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
