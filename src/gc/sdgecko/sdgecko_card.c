@@ -33,6 +33,7 @@
  * Core 0 and ends busy once the sector is written.
  */
 #include "sdgecko.h"
+#include <stdatomic.h>
 #include "sdgecko_internal.h"
 
 #include <string.h>
@@ -209,7 +210,7 @@ static inline bool __time_critical_func(tx_pending)(void) {
 static void __time_critical_func(read_request)(uint32_t lba, uint32_t count) {
     sdg_ring.req_lba = lba;
     sdg_ring.req_count = count;
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     sdg_ring.req_gen = sdg_ring.req_gen + 1;
     read_gen = sdg_ring.req_gen;
 }
@@ -249,7 +250,7 @@ static void __time_critical_func(read_service)(void) {
 
     /* Drop slots of earlier requests */
     while (sdg_ring.tail != sdg_ring.head) {
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         if (sdg_ring.slots[sdg_ring.tail % SDG_SLOT_COUNT].gen == read_gen)
             break;
         sdg_ring.tail = sdg_ring.tail + 1;
@@ -373,7 +374,7 @@ static void __time_critical_func(write_data_service)(void) {
         return;               /* reported as write error, not written */
 
     sdg_wbuf.lba = wr_lba;
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     sdg_wbuf.state = SDG_WBUF_PENDING;
 }
 
@@ -383,7 +384,7 @@ static void __time_critical_func(write_commit_service)(void) {
     if (state == SDG_WBUF_PENDING)
         return;
     if (state != SDG_WBUF_FREE) {
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         if (state == SDG_WBUF_DONE_OK) {
             sdg_stats.blocks_written = sdg_stats.blocks_written + 1;
         } else {
@@ -434,7 +435,7 @@ static void __time_critical_func(trace)(uint8_t cmd, uint32_t arg, uint8_t r1) {
     t->cmd = cmd;
     t->arg = arg;
     t->r1 = r1;
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     sdg_trace.head = head + 1;
 }
 
@@ -774,7 +775,7 @@ static void core1_shutdown(void) {
     pio_sm_set_enabled(SDG_PIO_OUT, writer_sm, false);
     pio_sm_set_consecutive_pindirs(SDG_PIO_OUT, writer_sm, PIN_GC_DO, 1, false);
 
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     sdg_core1_stopped = true;
 }
 

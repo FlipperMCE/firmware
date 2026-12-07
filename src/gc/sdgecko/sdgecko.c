@@ -6,6 +6,7 @@
  * filesystem access may happen in parallel.
  */
 #include "sdgecko.h"
+#include <stdatomic.h>
 #include "sdgecko_internal.h"
 
 #include <string.h>
@@ -136,10 +137,10 @@ static uint32_t prod_remaining;
 static void prefetch_task(void) {
     uint32_t gen = sdg_ring.req_gen;
     if (gen != prod_gen) {
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         uint32_t lba = sdg_ring.req_lba;
         uint32_t count = sdg_ring.req_count;
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         if (sdg_ring.req_gen != gen)
             return; /* request changed while reading it, retry next call */
         prod_gen = gen;
@@ -167,7 +168,7 @@ static void prefetch_task(void) {
     }
     slot->lba = prod_lba;
     slot->gen = prod_gen;
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     sdg_ring.head = sdg_ring.head + 1;
 
     ++prod_lba;
@@ -179,13 +180,13 @@ static void prefetch_task(void) {
 static void write_task(void) {
     if (sdg_wbuf.state != SDG_WBUF_PENDING)
         return;
-    __dmb();
+    atomic_thread_fence(memory_order_acquire);
     const uint32_t lba = sdg_wbuf.lba;
     bool ok = lba < sdg_card.sectors && sd_write_sector(lba, sdg_wbuf.data);
     if (!ok) {
         DPRINTF("SDGecko: write error at LBA %lu\n", (unsigned long)lba);
     }
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     sdg_wbuf.state = ok ? SDG_WBUF_DONE_OK : SDG_WBUF_DONE_ERROR;
 }
 
@@ -218,12 +219,12 @@ static const char *cmd_name(uint8_t cmd) {
 
 static void trace_task(void) {
     while (sdg_trace.tail != sdg_trace.head) {
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         const sdg_trace_t *t = &sdg_trace.entries[sdg_trace.tail % SDG_TRACE_COUNT];
         DPRINTF("SDG %sCMD%u %-15s arg=%08lx r1=%02x\n",
                 (t->cmd & 0x80) ? "A" : "", t->cmd & 0x3F, cmd_name(t->cmd),
                 (unsigned long)t->arg, t->r1);
-        __dmb();
+        atomic_thread_fence(memory_order_release);
         sdg_trace.tail = sdg_trace.tail + 1;
     }
     static uint32_t write_errors_reported;
@@ -281,7 +282,7 @@ void sdgecko_stop(void) {
 
     /* Core 1 stops at a block boundary; a block being committed still needs
      * Core 0 to write it. */
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     sdg_core1_stop = true;
     const uint64_t deadline = time_us_64() + SDG_STOP_TIMEOUT_US;
     while (!sdg_core1_stopped && time_us_64() < deadline)

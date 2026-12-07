@@ -20,6 +20,7 @@
 #include "pico/time.h"
 
 #include <settings.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -664,12 +665,12 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
     bool exclusive = mode != 0;
     if (exclusive != gc_cardman_is_sd_mode()) {
         mmceman_mode = exclusive;
-        __dmb();
-        mmceman_cmd = MMCEMAN_CMDS_SET_ACCESS_MODE;
+        gc_mmceman_post(MMCEMAN_CMDS_SET_ACCESS_MODE);
         while (mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE) {
             service_completion();
             tight_loop_contents();
         }
+        atomic_thread_fence(memory_order_acquire);
     }
 
     /* Leaving exclusive mode reloads the card: off the bus, then back with
@@ -896,7 +897,7 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
     while (1) {
         while (!mc_enter_request)
             tight_loop_contents();
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         mc_enter_response = true;
         while (mc_enter_request)
             tight_loop_contents();
@@ -924,7 +925,7 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
         stop_exi();
         psram_wait_for_dma();
         log(LOG_TRACE, "%s exit\n", __func__);
-        __dmb();
+        atomic_thread_fence(memory_order_release);
         mc_exit_response = true;
         /* Keep the GC PIO and DMA allocation for the next card. */
     }
@@ -996,7 +997,7 @@ void gc_memory_card_main(void) {
 static void wait_for_exit(void) {
     while (!mc_exit_response)
         tight_loop_contents();
-    __dmb();
+    atomic_thread_fence(memory_order_acquire);
     mc_exit_request = MC_EXIT_NONE;
     mc_exit_response = false;
     memcard_running = false;
@@ -1067,7 +1068,7 @@ void gc_memory_card_enter(void) {
     if (memcard_running)
         return;
 
-    __dmb();
+    atomic_thread_fence(memory_order_release);
     mc_enter_request = true;
     while (!mc_enter_response)
         tight_loop_contents();

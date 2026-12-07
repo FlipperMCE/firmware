@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -33,6 +34,13 @@ extern volatile uint8_t mmceman_cmd;
 extern volatile uint8_t mmceman_mode;
 extern volatile uint16_t mmceman_cnum;
 extern char mmceman_gameid[251];
+
+/* Mailbox to gc_mmceman_task(): fill in mmceman_mode and the other data first,
+ * then post the command. The task clears mmceman_cmd when done. */
+static inline void gc_mmceman_post(uint8_t cmd) {
+    atomic_thread_fence(memory_order_release);
+    mmceman_cmd = cmd;
+}
 
 void gc_mmceman_task(void);
 

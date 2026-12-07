@@ -121,6 +121,7 @@ bool gc_mmceman_select_game(const char *game_id, uint16_t channel) {
 
 void gc_mmceman_task(void) {
     if ((mmceman_cmd != 0) && (!gc_mc_data_interface_write_occured())) {
+        atomic_thread_fence(memory_order_acquire);
         switch (mmceman_cmd) {
             case MMCEMAN_CMDS_SET_CARD:
             case MMCEMAN_CMDS_SET_CHANNEL:
@@ -159,7 +160,7 @@ void gc_mmceman_task(void) {
             default: break;
         }
 
-        __dmb();
+        atomic_thread_fence(memory_order_release);
         mmceman_cmd = 0;
     }
 
@@ -200,7 +201,7 @@ bool __time_critical_func(gc_mmceman_set_gameid)(const uint8_t* const game_id) {
         snprintf(mmceman_gameid, sizeof(mmceman_gameid), "%s", sanitized_game_id);
         mmceman_switching_timeout = 0U;
         memset(mmceman_game_name, 0, sizeof(mmceman_game_name));
-        mmceman_cmd = MMCEMAN_CMDS_SET_GAMEID;
+        gc_mmceman_post(MMCEMAN_CMDS_SET_GAMEID);
         ret = true;
     }
     return ret;
@@ -213,7 +214,7 @@ bool __time_critical_func(gc_mmceman_set_gamename)(const uint8_t* const game_nam
     if (game_name && game_name[0] != 0x00) {
         snprintf(mmceman_game_name, sizeof(mmceman_game_name), "%s", game_name);
         mmceman_switching_timeout = 0U;
-        mmceman_cmd = MMCEMAN_CMDS_SET_GAMENAME;
+        gc_mmceman_post(MMCEMAN_CMDS_SET_GAMENAME);
         ret = true;
     }
     return ret;
@@ -229,23 +230,23 @@ const char* gc_mmceman_get_gameid(void) {
 void gc_mmceman_next_ch(bool delay) {
     mmceman_switching_timeout = time_us_64() + (delay ? 1500 * 1000 : 0);
     mmceman_mode = MMCEMAN_MODE_NEXT;
-    mmceman_cmd = MMCEMAN_CMDS_SET_CHANNEL;
+    gc_mmceman_post(MMCEMAN_CMDS_SET_CHANNEL);
 }
 
 void gc_mmceman_prev_ch(bool delay) {
     mmceman_switching_timeout = time_us_64() + (delay ? 1500 * 1000 : 0);
     mmceman_mode = MMCEMAN_MODE_PREV;
-    mmceman_cmd = MMCEMAN_CMDS_SET_CHANNEL;
+    gc_mmceman_post(MMCEMAN_CMDS_SET_CHANNEL);
 }
 
 void gc_mmceman_next_idx(bool delay) {
     mmceman_switching_timeout = time_us_64() + (delay ? 1500 * 1000 : 0);
     mmceman_mode = MMCEMAN_MODE_NEXT;
-    mmceman_cmd = MMCEMAN_CMDS_SET_CARD;
+    gc_mmceman_post(MMCEMAN_CMDS_SET_CARD);
 }
 
 void gc_mmceman_prev_idx(bool delay) {
     mmceman_switching_timeout = time_us_64() + (delay ? 1500 * 1000 : 0);
     mmceman_mode = MMCEMAN_MODE_PREV;
-    mmceman_cmd = MMCEMAN_CMDS_SET_CARD;
+    gc_mmceman_post(MMCEMAN_CMDS_SET_CARD);
 }

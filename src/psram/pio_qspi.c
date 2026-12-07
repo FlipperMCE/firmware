@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include <stdbool.h>
+#include <stdatomic.h>
 
 #include "pico/time.h"
 #include "pio_qspi.h"
@@ -177,7 +178,7 @@ static void __time_critical_func(dma_rx_done)(void) {
             dma_done_cb();
 
         /* The next transfer can start only after CS and the callback are done. */
-        __dmb();
+        atomic_thread_fence(memory_order_release);
         dma_active = false;
     }
 }

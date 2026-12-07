@@ -1,4 +1,5 @@
 #include "config.h"
+#include <stdatomic.h>
 #include "pico.h"
 #include "psram.h"
 
@@ -115,7 +116,7 @@ uint32_t psram_read_dma_remaining() {
 void __time_critical_func(psram_wait_for_dma)(void) {
     while (pio_qspi_dma_active())
         tight_loop_contents();
-    __dmb();
+    atomic_thread_fence(memory_order_acquire);
 }
 
 static void psram_run_tests(void) {

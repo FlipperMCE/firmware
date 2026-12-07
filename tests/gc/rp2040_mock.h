@@ -77,7 +77,6 @@ static void gc_dirty_lock(void);
 static void gc_dirty_unlock(void);
 static void gc_dirty_mark(uint32_t segment);
 
-#define __dmb() ((void)0)
 #define critical_section_init(crit) ((void)(crit))
 #define critical_section_deinit(crit) ((void)(crit))
 #define get_core_num() 1u

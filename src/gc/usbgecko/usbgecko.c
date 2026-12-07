@@ -9,6 +9,7 @@
  * carry the bytes between Core 1 and Core 0, which moves them to and from USB.
  */
 #include "usbgecko.h"
+#include <stdatomic.h>
 
 #include <string.h>
 
@@ -83,7 +84,7 @@ static uint32_t __time_critical_func(next_answer)(bool show_byte) {
     if (to_gc.head != to_gc.tail)
         answer |= ANSWER_RECV_READY;
     if (show_byte && to_gc.head != to_gc.tail) {
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         answer |= ANSWER_VALID | (uint32_t)to_gc_data[to_gc.tail % RING_SIZE] << ANSWER_BYTE_SHIFT;
     } else {
         answer |= IDLE_BYTE << ANSWER_BYTE_SHIFT;
@@ -104,7 +105,7 @@ static void __time_critical_func(transfer_done)(uint32_t rx, uint32_t answer) {
     switch (word >> 12) {
         case CMD_RECV:
             if (answer & ANSWER_VALID) {
-                __dmb();
+                atomic_thread_fence(memory_order_release);
                 to_gc.tail = to_gc.tail + 1;
                 bytes_to_gc = bytes_to_gc + 1;
             }
@@ -112,7 +113,7 @@ static void __time_critical_func(transfer_done)(uint32_t rx, uint32_t answer) {
         case CMD_SEND:
             if (answer & ANSWER_ROOM) {
                 from_gc_data[from_gc.head % RING_SIZE] = (uint8_t)(word >> 4);
-                __dmb();
+                atomic_thread_fence(memory_order_release);
                 from_gc.head = from_gc.head + 1;
                 bytes_from_gc = bytes_from_gc + 1;
             }
@@ -245,9 +246,9 @@ bool usbgecko_exit_requested(void) {
 size_t usbgecko_read(uint8_t *data, size_t max) {
     size_t n = 0;
     while (n < max && from_gc.tail != from_gc.head) {
-        __dmb();
+        atomic_thread_fence(memory_order_acquire);
         data[n++] = from_gc_data[from_gc.tail % RING_SIZE];
-        __dmb();
+        atomic_thread_fence(memory_order_release);
         from_gc.tail = from_gc.tail + 1;
     }
     return n;
@@ -257,7 +258,7 @@ size_t usbgecko_write(const uint8_t *data, size_t len) {
     size_t n = 0;
     while (n < len && to_gc.head - to_gc.tail < RING_SIZE) {
         to_gc_data[to_gc.head % RING_SIZE] = data[n++];
-        __dmb();
+        atomic_thread_fence(memory_order_release);
         to_gc.head = to_gc.head + 1;
     }
     return n;
