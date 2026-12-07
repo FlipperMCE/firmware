@@ -485,10 +485,10 @@ static void __time_critical_func(mc_erase_sector)(void) {
 
 
 static void __time_critical_func(mc_get_dev_id)(void) {
-    gc_mc_respond(0x38); // out byte 5
-    gc_mc_respond(0x42); // out byte 5
+    gc_mc_respond(0x38); // out byte 3
+    gc_mc_respond(0x42); // out byte 4
     gc_mc_respond(0x01); // out byte 5
-    gc_mc_respond(0x01); // out byte 5
+    gc_mc_respond(0x01); // out byte 6
 }
 
 /**
