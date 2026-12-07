@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Function declarations
-void mc_unlock(void);
-void mc_unlock_stage_0(uint32_t offset_u32);
+void mc_unlock_continue(void);
+void mc_unlock_start(uint32_t address);
 
 #endif /* GC_UNLOCK_H */

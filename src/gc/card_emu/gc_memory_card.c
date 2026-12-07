@@ -63,15 +63,6 @@ uint8_t card_state;
 static uint8_t *block_buffer;
 static bool block_dma_ready;
 
-enum {
-    CARD_READY = 0x01,
-    CARD_WRITE_DONE = 0x06,
-    CARD_PROGRAM_ERROR = 0x08,
-    CARD_ERASE_ERROR = 0x10,
-    CARD_UNLOCKED = 0x40,
-    CARD_BUSY = 0x80,
-};
-
 static dma_channel_config dma_wait_config, dma_write_config, dma_block_read_config;
 static uint8_t _;
 
@@ -413,12 +404,18 @@ static void __time_critical_func(gc_mc_read)(void) {
     dma_channel_set_trans_count(DMA_WAIT_CHAN, GC_MC_LATENCY_BYTES, false);
     if (!gc_mc_start_dma(DMA_WAIT_CHAN))
         return;
-    uint32_t offset_u32 = (offset[0] << 17) | (offset[1] << 9) | ((offset[2] & 3u) << 7) | (offset[3] & 0x7F);
+    uint32_t offset_u32 = gc_mc_read_offset(offset);
 
-    if ((offset_u32 >= 0x7FEC8) && (offset_u32 <= 0x7FECF)) {
-        // Cube expects re-unlock
+    /* Unlock messages, see gc_unlock.c. Other reads are served whether the
+     * card is unlocked or not: the console reads 0xFF as status when it
+     * loses the status read, then takes the card for unlocked. */
+    if (gc_mc_is_unlock_start(offset_u32)) {
         card_state = CARD_READY;
-        mc_unlock_stage_0(offset_u32 << 12);
+        mc_unlock_start(offset_u32 << 12);
+        return;
+    }
+    if (unlock_stage != 0) {
+        mc_unlock_continue();
         return;
     }
 
@@ -814,6 +811,9 @@ static void __time_critical_func(mc_main_loop)(void) {
             update_card_interrupt();
         }
         service_completion();
+        /* An unlock is a series of reads: anything else ends it */
+        if (cmd != GC_MC_READ_CMD)
+            unlock_stage = 0;
         /* These reuse the MMCE block read's DMA channels */
         if (cmd == GC_MC_PROBE_CMD || cmd == GC_MC_READ_CMD)
             block_dma_ready = false;
@@ -823,10 +823,7 @@ static void __time_critical_func(mc_main_loop)(void) {
                 mc_probe();
                 break;
             case GC_MC_READ_CMD:
-                if (card_state & CARD_UNLOCKED)
-                    gc_mc_read();
-                else
-                    mc_unlock();
+                gc_mc_read();
                 break;
             case GC_MC_INTERRUPT_ENABLE_CMD: {
                 uint8_t enable;
