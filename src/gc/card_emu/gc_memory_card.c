@@ -732,6 +732,22 @@ static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
 }
 
 
+/* Next byte of a transaction while the card loads. False when deselected, on
+ * exit, or once the card and the MMCE block layer are ready (mc_main_loop
+ * takes over). */
+static bool __time_critical_func(pre_loop_receive)(uint8_t *cmd) {
+    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
+        if (reset || mc_exit_request == MC_EXIT_NOW || (gc_cardman_is_idle() && gc_mmceman_block_idle()))
+            return false;
+    }
+    return receive_byte(cmd) == RECEIVE_OK;
+}
+
+/*
+ * Runs at boot while the memory card image is still loading: answers only
+ * the device ID (memory card probe and MMCE Get Device ID), so a loader finds
+ * the MMCE device before the memory card itself is available.
+ */
 static void __time_critical_func(mc_pre_loop)(void) {
     uint8_t cmd = 0;
 
@@ -741,17 +757,7 @@ static void __time_critical_func(mc_pre_loop)(void) {
 
     reset = 0;
 
-    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-            && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-            && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-            && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-            && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-            && 1) {
-        if (reset || mc_exit_request == MC_EXIT_NOW || (gc_cardman_is_idle() && gc_mmceman_block_idle())) {
-            return;
-        }
-    }
-    if (receive_byte(&cmd) != RECEIVE_OK)
+    if (!pre_loop_receive(&cmd))
         return;
 
     switch (cmd) {
@@ -760,17 +766,7 @@ static void __time_critical_func(mc_pre_loop)(void) {
             mc_get_dev_id();
             break;
         case GC_MCE_CMD_IDENTIFIER:
-            while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                    && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                    && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                    && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                    && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                    && 1) {
-                if (reset || mc_exit_request == MC_EXIT_NOW || (gc_cardman_is_idle() && gc_mmceman_block_idle())) {
-                    return;
-                }
-            }
-            if (receive_byte(&cmd) != RECEIVE_OK)
+            if (!pre_loop_receive(&cmd))
                 return;
             if (cmd == MCE_GET_DEV_ID)
                 mc_get_dev_id();
