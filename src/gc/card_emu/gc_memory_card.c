@@ -501,7 +501,7 @@ static void __time_critical_func(mc_get_dev_id)(void) {
 static void __time_critical_func(mc_set_game_id)(void) {
     uint8_t id[10] = {};
     for (int i = 0; i < 10; i++) {
-        gc_receive(&id[i]);
+        (void)gc_receive(&id[i]);
     }
     gc_mmceman_set_gameid(id);
     log(LOG_INFO, "Set Game ID: %.10s\n", id);
@@ -523,7 +523,7 @@ static void __time_critical_func(mc_set_game_name)(void) {
 static void __time_critical_func(mc_get_game_name)(void) {
     uint8_t i = 0;
     uint8_t _;
-    gc_receive(&_);
+    (void)gc_receive(&_);
     while (name[i] != 0x00 && i < 64) {
         gc_mc_respond(name[i++]);
     }
@@ -698,7 +698,7 @@ static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
             break;
         case MCE_GET_ACCESS_MODE:
             mode = gc_cardman_is_sd_mode() ? 1 : 0;
-            gc_receive(&cmd); // buffer byte
+            (void)gc_receive(&cmd); // buffer byte
             gc_mc_respond(mode);
             break;
         case MCE_SET_ACCESS_MODE:
