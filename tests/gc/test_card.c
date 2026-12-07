@@ -56,6 +56,7 @@ static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled) {
 
 bool gc_cardman_is_sd_mode(void) { return console_raw; }
 bool gc_cardman_is_accessible(void) { return !console_raw; }
+bool gc_cardman_needs_update(void) { return false; }
 
 bool sd_read_sector_timeout(uint32_t sector, uint8_t *buf, uint32_t timeout_ms) {
     assert(timeout_ms > 0 && !irq_masked);
