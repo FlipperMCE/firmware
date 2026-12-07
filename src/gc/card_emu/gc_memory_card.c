@@ -39,13 +39,28 @@ typedef struct {
 } pio_t;
 
 static pio_t cmd_reader, dat_writer, clock_probe;
+
+/*
+ * The INT line (active low) has two sources, see update_card_interrupt():
+ * - MMCE: mce_interrupt_pending, raised when a block result is ready and
+ *   cleared by the host's next command.
+ * - Memory card: interrupt_pending, raised when an erase/write completes and
+ *   cleared by Clear Status (0x89) or the next erase/write. Only drives INT
+ *   while the host enabled it (0x81).
+ * Erase/write complete after a delay: the card reads busy until then
+ * (completion_scheduled, see schedule_completion()).
+ */
 static bool interrupt_enabled, interrupt_pending, mce_interrupt_pending;
-static uint8_t *block_buffer;
+static uint32_t interrupt_since; /* when interrupt_pending was raised */
 static bool completion_scheduled;
-static uint32_t interrupt_since; /* when the pending card interrupt was raised */
 static uint32_t completion_deadline;
 static uint8_t completion_result;
 uint8_t card_state;
+
+/* Sector of the MMCE block read waiting to be sent, and whether the block
+ * read DMA is set up for it (see mc_block_dma_setup()) */
+static uint8_t *block_buffer;
+static bool block_dma_ready;
 
 enum {
     CARD_READY = 0x01,
@@ -60,6 +75,13 @@ static dma_channel_config dma_wait_config, dma_write_config, dma_block_read_conf
 static uint8_t _;
 
 
+/*
+ * Core 0 starts and stops the card emulation on Core 1 (gc_memory_card_enter()
+ * and gc_memory_card_exit()). Core 1 only stops at a command boundary: Core 0
+ * requests MC_EXIT_IDLE, Core 1 claims it as MC_EXIT_NOW in exit_at_idle()
+ * once nothing is in flight, under exit_crit so that Core 0 cannot withdraw
+ * the request at the same time. Every bus access checks for MC_EXIT_NOW.
+ */
 static bool memcard_running;
 static volatile enum { MC_EXIT_NONE, MC_EXIT_NOW, MC_EXIT_IDLE } mc_exit_request;
 static volatile bool mc_exit_response, mc_enter_request, mc_enter_response;
@@ -73,6 +95,12 @@ static uint32_t __time_critical_func(exi_sm_mask)(void) {
     return (1u << cmd_reader.sm) | (1u << dat_writer.sm) | (1u << clock_probe.sm);
 }
 
+/*
+ * The deselect IRQ (card_deselected) restarts the PIO and clears its FIFOs for
+ * the next transaction. Bus accesses therefore check `reset` with interrupts
+ * off: otherwise a byte or DMA meant for this transaction could land in the
+ * next one. A pending deselect IRQ counts as deselected as well.
+ */
 static bool __time_critical_func(start_exi_dma)(uint32_t channels) {
     uint32_t irq_state = save_and_disable_interrupts();
     bool selected = !reset && mc_exit_request != MC_EXIT_NOW && !gpio_get(PIN_GC_SEL)
@@ -281,22 +309,22 @@ static bool __time_critical_func(wait_for_deselect)(void) {
     return true;
 }
 
-/* How long a raised card interrupt holds a card switch: the host has seen
- * its edge by then */
+/* How long a raised card interrupt holds a card switch: by then the host has
+ * handled it (read the status), so the completed erase/write does not fail */
 #define CARD_IRQ_SEEN_US 20000u
 
-/* Claim the exit request at the command boundary, before Core 0 can cancel it.
- * Like sd2psXtd this does not wait for a deselect: a console that is switched
- * off keeps the select line low. No command byte may have arrived yet. */
+/*
+ * Called between commands while an exit is requested: claims it unless work
+ * is in flight (an erase/write still busy, an MMCE request or block transfer,
+ * exclusive mode). Does not wait for a deselect: a switched-off console keeps
+ * the select line low.
+ *
+ * Pending interrupts do not hold the exit for long: MMCE INT would only clear
+ * with the host's next command, and libogc2 never clears the card status.
+ */
 static bool __time_critical_func(exit_at_idle)(void) {
     if (completion_scheduled || mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
         return false;
-
-    /* A pending MMCE INT only clears with the host's next command, and the host
-     * has already seen it (the edge). Waiting for that command would delay a
-     * card switch until the game runs. An unfetched read keeps the block busy.
-     * A card interrupt only holds the exit briefly, until the host can have
-     * seen its edge: libogc2 reads the status but never clears it. */
     if (interrupt_enabled && interrupt_pending && time_us_32() - interrupt_since < CARD_IRQ_SEEN_US)
         return false;
 
@@ -529,11 +557,14 @@ static bool __time_critical_func(mc_block_receive_range)(uint32_t *sector, uint1
     return true;
 }
 
+/* Memory card probe and reads reuse both channels, which makes this stale:
+ * mc_main_loop() clears block_dma_ready for them. */
 static void __time_critical_func(mc_block_dma_setup)(void) {
     dma_channel_set_read_addr(DMA_BLOCK_READ_CHAN, block_buffer, false);
     dma_channel_set_trans_count(DMA_BLOCK_READ_CHAN, GC_PAGE_SIZE, false);
     /* TX DMA can finish while bytes are still queued in PIO. Count clocks via RX as well. */
     dma_channel_set_trans_count(DMA_WAIT_CHAN, GC_PAGE_SIZE, false);
+    block_dma_ready = true;
 }
 
 static void __time_critical_func(mc_block_read_ready)(void) {
@@ -562,13 +593,14 @@ static void __time_critical_func(mc_block_start_read)(void) {
  * late, and Get Device ID answers from the third byte on. */
 static bool __time_critical_func(mc_block_queue)(void) {
     /* Set up already unless memory card commands came in between */
-    if (dma_channel_hw_addr(DMA_BLOCK_READ_CHAN)->read_addr != (uintptr_t)block_buffer)
+    if (!block_dma_ready)
         mc_block_dma_setup();
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
            || ((pio0->irq & (1u << 6)) && pio_sm_get_rx_fifo_level(pio0, cmd_reader.sm) < 2)) {
         if (reset || mc_exit_request == MC_EXIT_NOW)
             return false;
     }
+    block_dma_ready = false;
     return start_exi_dma(1u << DMA_BLOCK_READ_CHAN);
 }
 
@@ -588,8 +620,9 @@ static void __time_critical_func(mc_block_read)(bool queued) {
     if (!block_buffer)
         return;
 
-    if (!queued && dma_channel_hw_addr(DMA_BLOCK_READ_CHAN)->read_addr != (uintptr_t)block_buffer)
+    if (!queued && !block_dma_ready)
         mc_block_dma_setup();
+    block_dma_ready = false;
     if (!start_exi_dma((queued ? 0 : 1u << DMA_BLOCK_READ_CHAN) | (1u << DMA_WAIT_CHAN))
         || !gc_mc_wait_dma(DMA_WAIT_CHAN) || !gc_mc_wait_dma(DMA_BLOCK_READ_CHAN))
         return;
@@ -642,7 +675,9 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
     /* Leaving exclusive mode reloads the card: off the bus, then back with
      * INT asserted (mc_main). libogc2 keeps waiting through that (reattach),
      * so answer only then: the host's shutdown returns with the card ready. */
-    if (exclusive == gc_cardman_is_sd_mode() && (exclusive || !gc_cardman_needs_update()))
+    bool switched = exclusive == gc_cardman_is_sd_mode();
+    bool card_reload_pending = !exclusive && gc_cardman_needs_update();
+    if (switched && !card_reload_pending)
         notify_mce();
 }
 
@@ -753,6 +788,7 @@ static void __time_critical_func(mc_main_loop)(void) {
     mce_interrupt_pending = false;
     completion_scheduled = false;
     block_buffer = NULL;
+    block_dma_ready = false;
     uint8_t cmd;
     uint8_t res;
 
@@ -781,6 +817,9 @@ static void __time_critical_func(mc_main_loop)(void) {
             update_card_interrupt();
         }
         service_completion();
+        /* These reuse the MMCE block read's DMA channels */
+        if (cmd == GC_MC_PROBE_CMD || cmd == GC_MC_READ_CMD)
+            block_dma_ready = false;
         switch (cmd) {
             case GC_MC_PROBE_CMD:
                 //gc_mc_respond(0xFF); // <-- this is second byte of the response already
