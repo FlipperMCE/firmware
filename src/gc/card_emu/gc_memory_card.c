@@ -281,8 +281,8 @@ static void __time_critical_func(service_completion)(void) {
 
 static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t delay_us) {
     /* A new erase or write releases the interrupt line, so its completion is
-     * a new edge even if the console never cleared the status (libogc2 only
-     * reads it) */
+     * a new edge even if FlipperMCE missed the host's last clear status
+     * (0x89, sent right after the status read) */
     interrupt_pending = false;
     update_card_interrupt();
     card_state = (card_state & (uint8_t)~CARD_READY) | CARD_BUSY;
@@ -312,7 +312,8 @@ static bool __time_critical_func(wait_for_deselect)(void) {
  * the select line low.
  *
  * Pending interrupts do not hold the exit for long: MMCE INT would only clear
- * with the host's next command, and libogc2 never clears the card status.
+ * with the host's next command, and the card INT stays up if FlipperMCE
+ * missed the host's clear status (0x89).
  */
 static bool __time_critical_func(exit_at_idle)(void) {
     if (completion_scheduled || mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
