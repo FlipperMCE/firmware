@@ -35,6 +35,8 @@
 #include "splash.h"
 #include "version/version.h"
 #include "sdgecko/sdgecko.h"
+#include "mmceman/gc_mmceman_block_commands.h"
+#include "sd.h"
 #include "device_mode.h"
 #include "gecko_mode.h"
 #include "usb_gecko.h"
@@ -53,13 +55,15 @@ static uint64_t time_screen;
 static lv_obj_t *g_navbar, *g_write_indicator;
 static lv_obj_t *g_progress_heading, *g_progress_track, *g_progress_bar, *g_progress_pct, *g_progress_text;
 
-static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu, *scr_sd_mode;
+static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu;
 static lv_obj_t *splash_version;
 static lv_obj_t *scr_mode_switch, *mode_switch_text;
-static lv_obj_t *scr_sdgecko, *sdgecko_size_lbl, *sdgecko_read_lbl, *sdgecko_write_lbl, *sdgecko_err_lbl;
-static lv_obj_t *sdgecko_read_indicator, *sdgecko_write_indicator;
-static lv_obj_t *scr_usbgecko, *usbgecko_port_lbl, *usbgecko_out_lbl, *usbgecko_in_lbl, *usbgecko_text_lbl;
-static lv_obj_t *usbgecko_out_indicator, *usbgecko_in_indicator;
+/* SD Gecko, USB Gecko and MMCE exclusive mode: header, two counters with
+ * activity dots, a text line */
+typedef struct {
+    lv_obj_t *scr, *status, *left, *right, *left_dot, *right_dot, *text;
+} counter_screen_t;
+static counter_screen_t sdgecko_screen, usbgecko_screen, exclusive_screen;
 static lv_obj_t *main_capacity, *main_encoding;
 static lv_style_t style_inv, src_main_label_style;
 static lv_anim_t src_main_animation_template;
@@ -636,30 +640,6 @@ static void remove_splash_version(void) {
     }
 }
 
-static void create_sd_mode(void) {
-        // Create the splash screen object
-    scr_sd_mode = ui_scr_create();
-
-    // Create an lv_img_dsc_t for the buffer
-    static const lv_img_dsc_t splash_img_dsc = {
-        .header.always_zero = 0,
-        .header.w = 128,
-        .header.h = 64,
-        .data_size =  sizeof(sd_mode_image),
-        .header.cf = LV_IMG_CF_INDEXED_1BIT,
-        .data = sd_mode_image,
-    };
-
-    // Add the image to the splash screen
-    lv_obj_t *img = lv_img_create(scr_sd_mode);
-    lv_img_set_src(img, &splash_img_dsc);
-
-    lv_obj_center(img);
-
-    // Add event for manually returning to normal ops
-
-}
-
 static lv_obj_t *ui_heading(lv_obj_t *scr, const char *text) {
     lv_obj_t *heading = ui_label_create_at(scr, 0, 0, text);
     lv_obj_add_style(heading, &style_inv, 0);
@@ -711,44 +691,45 @@ static void ui_set_visible(lv_obj_t *obj, bool visible) {
     }
 }
 
-/* Same layout as the main screen: header, two panels, a text line, hints. */
-static void create_sdgecko_screen(void) {
-    scr_sdgecko = ui_scr_create();
-    lv_obj_add_event_cb(scr_sdgecko, evt_scr_gecko, LV_EVENT_ALL, NULL);
-    ui_header(scr_sdgecko, &sdgecko_size_lbl, NULL);
+/* Same layout as the main screen: header, two panels, a text line, hints.
+ * Only the gecko modes have a menu: in exclusive mode the console owns the
+ * SD card. */
+static void create_counter_screen(counter_screen_t *cs, const char *left, const char *right, bool menu) {
+    cs->scr = ui_scr_create();
+    if (menu)
+        lv_obj_add_event_cb(cs->scr, evt_scr_gecko, LV_EVENT_ALL, NULL);
+    ui_header(cs->scr, &cs->status, NULL);
 
-    lv_obj_t *read = ui_panel(scr_sdgecko, 1, MAIN_HEADER_HEIGHT, 62, 28);
-    lv_obj_t *write = ui_panel(scr_sdgecko, 65, MAIN_HEADER_HEIGHT, 62, 28);
-    ui_panel_label(read, 3, "Read");
-    ui_panel_label(write, 3, "Write");
-    sdgecko_read_lbl = ui_panel_label(read, 14, "");
-    sdgecko_write_lbl = ui_panel_label(write, 14, "");
-    sdgecko_read_indicator = ui_indicator(scr_sdgecko, 56, 18);
-    sdgecko_write_indicator = ui_indicator(scr_sdgecko, 120, 18);
+    lv_obj_t *left_panel = ui_panel(cs->scr, 1, MAIN_HEADER_HEIGHT, 62, 28);
+    lv_obj_t *right_panel = ui_panel(cs->scr, 65, MAIN_HEADER_HEIGHT, 62, 28);
+    ui_panel_label(left_panel, 3, left);
+    ui_panel_label(right_panel, 3, right);
+    cs->left = ui_panel_label(left_panel, 14, "");
+    cs->right = ui_panel_label(right_panel, 14, "");
+    cs->left_dot = ui_indicator(cs->scr, 56, 18);
+    cs->right_dot = ui_indicator(cs->scr, 120, 18);
 
-    sdgecko_err_lbl = ui_label_create_at(scr_sdgecko, 2, 44, "");
-    lv_label_set_long_mode(sdgecko_err_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_width(sdgecko_err_lbl, DISPLAY_WIDTH - 4);
-    ui_label_create_at(scr_sdgecko, 48, 54, "Menu");
+    cs->text = ui_label_create_at(cs->scr, 2, 44, "");
+    lv_label_set_long_mode(cs->text, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_width(cs->text, DISPLAY_WIDTH - 4);
+    if (menu)
+        ui_label_create_at(cs->scr, 48, 54, "Menu");
 }
 
-/* The same layout for USB Gecko Mode: bytes each way */
-static void create_usbgecko_screen(void) {
-    scr_usbgecko = ui_scr_create();
-    lv_obj_add_event_cb(scr_usbgecko, evt_scr_gecko, LV_EVENT_ALL, NULL);
-    ui_header(scr_usbgecko, &usbgecko_port_lbl, NULL);
+/* Counters change constantly while the GameCube reads; a few updates a
+ * second are enough and keep the display awake during activity. Returns
+ * whether the labels need an update. */
+static bool update_counter_screen(counter_screen_t *cs, bool force, uint64_t *last_update, bool left, bool right) {
+    const uint64_t now = time_us_64();
+    if (!force && now - *last_update < 250 * 1000)
+        return false;
+    *last_update = now;
 
-    lv_obj_t *out = ui_panel(scr_usbgecko, 1, MAIN_HEADER_HEIGHT, 62, 28);
-    lv_obj_t *in = ui_panel(scr_usbgecko, 65, MAIN_HEADER_HEIGHT, 62, 28);
-    ui_panel_label(out, 3, "To PC");
-    ui_panel_label(in, 3, "To GC");
-    usbgecko_out_lbl = ui_panel_label(out, 14, "");
-    usbgecko_in_lbl = ui_panel_label(in, 14, "");
-    usbgecko_out_indicator = ui_indicator(scr_usbgecko, 56, 18);
-    usbgecko_in_indicator = ui_indicator(scr_usbgecko, 120, 18);
-
-    usbgecko_text_lbl = ui_label_create_at(scr_usbgecko, 2, 44, "");
-    ui_label_create_at(scr_usbgecko, 48, 54, "Menu");
+    ui_set_visible(cs->left_dot, left && !force);
+    ui_set_visible(cs->right_dot, right && !force);
+    if (!force && (left || right))
+        oled_update_last_action_time();
+    return true;
 }
 
 /* 512-byte sectors as MB, or GB from 1000 MB on */
@@ -762,34 +743,46 @@ static void ui_label_set_size(lv_obj_t *label, const char *prefix, uint32_t sect
                               (unsigned long)(sectors % 2048u * 10u / 2048u));
 }
 
-/* Counters change constantly while the GameCube reads; a few updates a
- * second are enough and keep the display awake during activity. */
 static void update_sdgecko_screen(bool force) {
     static uint64_t last_update;
     static sdgecko_status_t shown;
-    const uint64_t now = time_us_64();
-    if (!force && now - last_update < 250 * 1000)
-        return;
-    last_update = now;
-
     sdgecko_status_t st;
     sdgecko_get_status(&st);
     const bool reading = st.blocks_read != shown.blocks_read;
     const bool writing = st.blocks_written != shown.blocks_written;
-    ui_set_visible(sdgecko_read_indicator, reading && !force);
-    ui_set_visible(sdgecko_write_indicator, writing && !force);
+    if (!update_counter_screen(&sdgecko_screen, force, &last_update, reading, writing))
+        return;
     if (!force && !reading && !writing && st.write_errors == shown.write_errors)
         return;
-    if (!force)
-        oled_update_last_action_time();
 
-    ui_label_set_size(sdgecko_size_lbl, ICON_SD " ", st.sectors);
-    ui_label_set_size(sdgecko_read_lbl, "", st.blocks_read);
-    ui_label_set_size(sdgecko_write_lbl, "", st.blocks_written);
+    ui_label_set_size(sdgecko_screen.status, ICON_SD " ", st.sectors);
+    ui_label_set_size(sdgecko_screen.left, "", st.blocks_read);
+    ui_label_set_size(sdgecko_screen.right, "", st.blocks_written);
     if (st.write_errors)
-        lv_label_set_text_fmt(sdgecko_err_lbl, "Write errors: %lu", (unsigned long)st.write_errors);
+        lv_label_set_text_fmt(sdgecko_screen.text, "Write errors: %lu", (unsigned long)st.write_errors);
     else
-        lv_label_set_text_static(sdgecko_err_lbl, "SD Gecko Mode");
+        lv_label_set_text_static(sdgecko_screen.text, "SD Gecko Mode");
+    shown = st;
+}
+
+static void update_exclusive_screen(bool force) {
+    static uint64_t last_update;
+    static gc_mmceman_block_status_t shown;
+    gc_mmceman_block_status_t st;
+    gc_mmceman_block_get_status(&st);
+    const bool reading = st.blocks_read != shown.blocks_read;
+    const bool writing = st.blocks_written != shown.blocks_written;
+    if (!update_counter_screen(&exclusive_screen, force, &last_update, reading, writing))
+        return;
+    if (!force && !reading && !writing && st.errors == shown.errors)
+        return;
+
+    ui_label_set_size(exclusive_screen.left, "", st.blocks_read);
+    ui_label_set_size(exclusive_screen.right, "", st.blocks_written);
+    if (st.errors)
+        lv_label_set_text_fmt(exclusive_screen.text, "SD errors: %lu", (unsigned long)st.errors);
+    else
+        lv_label_set_text_static(exclusive_screen.text, "MMCE Exclusive Mode");
     shown = st;
 }
 
@@ -809,33 +802,26 @@ static void update_usbgecko_screen(bool force) {
     static usbgecko_status_t shown;
     static bool shown_connected;
     static uint32_t shown_backlog;
-    const uint64_t now = time_us_64();
-    if (!force && now - last_update < 250 * 1000)
-        return;
-    last_update = now;
-
     usbgecko_status_t st;
     usbgecko_get_status(&st);
     const bool connected = usb_gecko_connected();
     const uint32_t backlog = usb_gecko_backlog();
     const bool out = st.bytes_from_gc != shown.bytes_from_gc;
     const bool in = st.bytes_to_gc != shown.bytes_to_gc;
-    ui_set_visible(usbgecko_out_indicator, out && !force);
-    ui_set_visible(usbgecko_in_indicator, in && !force);
+    if (!update_counter_screen(&usbgecko_screen, force, &last_update, out, in))
+        return;
     if (!force && !out && !in && connected == shown_connected && backlog == shown_backlog)
         return;
-    if (!force)
-        oled_update_last_action_time();
 
-    lv_label_set_text_static(usbgecko_port_lbl, connected ? "Port open" : "Port closed");
-    ui_label_set_bytes(usbgecko_out_lbl, st.bytes_from_gc);
-    ui_label_set_bytes(usbgecko_in_lbl, st.bytes_to_gc);
+    lv_label_set_text_static(usbgecko_screen.status, connected ? "Port open" : "Port closed");
+    ui_label_set_bytes(usbgecko_screen.left, st.bytes_from_gc);
+    ui_label_set_bytes(usbgecko_screen.right, st.bytes_to_gc);
     if (backlog) {
         /* Output kept until a terminal opens the port */
-        ui_label_set_bytes(usbgecko_text_lbl, backlog);
-        lv_label_ins_text(usbgecko_text_lbl, 0, "Kept ");
+        ui_label_set_bytes(usbgecko_screen.text, backlog);
+        lv_label_ins_text(usbgecko_screen.text, 0, "Kept ");
     } else {
-        lv_label_set_text_static(usbgecko_text_lbl, device_mode_get() == DEVICE_MODE_USBGECKO_FTDI
+        lv_label_set_text_static(usbgecko_screen.text, device_mode_get() == DEVICE_MODE_USBGECKO_FTDI
                                                         ? "USB Gecko FTDI" : "USB Gecko Mode");
     }
     shown = st;
@@ -860,10 +846,10 @@ static void create_ui(void) {
     gui_menu_create(scr_menu);
     create_cardswitch_screen();
     create_splash();
-    create_sd_mode();
     create_mode_switch_screen();
-    create_sdgecko_screen();
-    create_usbgecko_screen();
+    create_counter_screen(&sdgecko_screen, "Read", "Write", true);
+    create_counter_screen(&usbgecko_screen, "To PC", "To GC", true);
+    create_counter_screen(&exclusive_screen, "Read", "Write", false);
 
     /* start at the splash screen */
     ui_goto_screen(scr_splash);
@@ -962,7 +948,11 @@ void gui_do_gc_card_switch(void) {
     show(UI_STATE_SWITCHING);
 }
 
+/* Core 0, between the SD accesses it makes for the console */
 void gui_activate_sd_mode(void) {
+    ui_label_set_size(exclusive_screen.status, ICON_SD " ", sd_sector_count());
+    update_exclusive_screen(true);
+    oled_update_last_action_time();
     ui_state = UI_STATE_SD_MODE;
 }
 
@@ -1056,16 +1046,16 @@ static void gui_update_state() {
                 ui_goto_screen(scr_menu);
                 break;
             case UI_STATE_SD_MODE:
-                ui_goto_screen(scr_sd_mode);
+                ui_goto_screen(exclusive_screen.scr);
                 break;
             case UI_STATE_MODE_SWITCH:
                 ui_goto_screen(scr_mode_switch);
                 break;
             case UI_STATE_SDGECKO:
-                ui_goto_screen(scr_sdgecko);
+                ui_goto_screen(sdgecko_screen.scr);
                 break;
             case UI_STATE_USBGECKO:
-                ui_goto_screen(scr_usbgecko);
+                ui_goto_screen(usbgecko_screen.scr);
                 break;
             default:
                 break;
@@ -1161,6 +1151,8 @@ void gui_task(void) {
         update_sdgecko_screen(false);
     } else if (UI_STATE_USBGECKO == ui_state) {
         update_usbgecko_screen(false);
+    } else if (UI_STATE_SD_MODE == ui_state) {
+        update_exclusive_screen(false);
     } else if (UI_STATE_MODE_SWITCH == ui_state) {
         oled_update_last_action_time();
     }

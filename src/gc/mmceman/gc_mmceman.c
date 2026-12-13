@@ -144,6 +144,7 @@ void gc_mmceman_task(void) {
             case MMCEMAN_CMDS_SET_ACCESS_MODE:
                 if (gc_cardman_set_sd_mode(mmceman_mode)) {
                     if (mmceman_mode) {
+                        gc_mmceman_block_reset_status();
                         gui_activate_sd_mode();
                     } else {
                         const char *game_id;

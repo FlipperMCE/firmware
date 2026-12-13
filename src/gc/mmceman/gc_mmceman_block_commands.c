@@ -31,6 +31,9 @@ static struct {
 
 static critical_section_t sd_ops_crit;
 
+/* Core 0 only */
+static gc_mmceman_block_status_t block_status;
+
 static void __time_critical_func(schedule_read)(sd_read_op_t *op, uint32_t block_num) {
     op->block_num = block_num;
     op->state = SD_OP_REQUESTED;
@@ -151,6 +154,11 @@ static void gc_mmceman_block_read_task(void) {
 
         bool read = sd_read_sector_timeout(block_num, op->buffer, SD_BLOCK_TIMEOUT_MS);
 
+        if (read)
+            block_status.blocks_read++;
+        else
+            block_status.errors++;
+
         critical_section_enter_blocking(&sd_ops_crit);
         /* Cancellation or a replacement request invalidates this result. */
         if (op->state == SD_OP_IN_PROGRESS)
@@ -168,6 +176,10 @@ static void gc_mmceman_block_write_task(void) {
         return;
 
     bool written = sd_write_sector_timeout(block_num, sd_write_buffer, SD_BLOCK_TIMEOUT_MS);
+    if (written)
+        block_status.blocks_written++;
+    else
+        block_status.errors++;
     critical_section_enter_blocking(&sd_ops_crit);
     if (written) {
         sd_write_op.block_num++;
@@ -183,6 +195,14 @@ static void gc_mmceman_block_write_task(void) {
 void gc_mmceman_block_task(void) {
     gc_mmceman_block_read_task();
     gc_mmceman_block_write_task();
+}
+
+void gc_mmceman_block_get_status(gc_mmceman_block_status_t *status) {
+    *status = block_status;
+}
+
+void gc_mmceman_block_reset_status(void) {
+    block_status = (gc_mmceman_block_status_t){ 0 };
 }
 
 void gc_mmceman_block_init(void) {
