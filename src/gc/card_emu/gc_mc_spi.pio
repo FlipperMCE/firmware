@@ -23,12 +23,18 @@
 ;.define PUBLIC PIN_GC_DO 5
 ;.define PUBLIC PIN_GC_SPD_SEL 25
 
+; Samples DI on each rising clock edge at which SEL is low (jmp pin = SEL),
+; autopush per byte. SEL is checked at the edge, not before it: the reader
+; never needs a restart between transactions, so a command selected right
+; after a deselect (libogc2: well under 1 us) is received whole, and clocks
+; for other devices on the channel are ignored.
 .program cmd_reader
 .wrap_target
-    wait 0 gpio PIN_GC_SEL  ; wait for SEL
+next_edge:
+    wait 0 gpio PIN_GC_CLK  ; wait for clock low
     wait 1 gpio PIN_GC_CLK  ; wait for rising clock edge
+    jmp pin next_edge       ; SEL high: not for us
     in pins 1                ; sample 1 bit from the CMD line
-    wait 0 gpio PIN_GC_CLK  ; wait for clock to fall
 .wrap
 
 .program dat_writer
@@ -71,6 +77,7 @@ static inline void cmd_reader_program_init(PIO pio, uint sm, uint offset) {
     pio_sm_config c = cmd_reader_program_get_default_config(offset);
 
     sm_config_set_in_pins(&c, PIN_GC_DI);
+    sm_config_set_jmp_pin(&c, PIN_GC_SEL);
     pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_DI, 1, false);
     pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_SEL, 1, false);
     pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_CLK, 1, false);

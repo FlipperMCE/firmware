@@ -88,10 +88,11 @@ static uint32_t __time_critical_func(exi_sm_mask)(void) {
 }
 
 /*
- * The deselect IRQ (card_deselected) restarts the PIO and clears its FIFOs for
- * the next transaction. Bus accesses therefore check `reset` with interrupts
- * off: otherwise a byte or DMA meant for this transaction could land in the
- * next one. A pending deselect IRQ counts as deselected as well.
+ * The deselect IRQ (card_deselected) ends the transaction: it drops what is
+ * left of it in the FIFOs and DMA channels and sets `reset`. Bus accesses
+ * therefore check `reset` with interrupts off: otherwise a byte or DMA meant
+ * for this transaction could land in the next one. A pending deselect IRQ
+ * counts as deselected as well.
  */
 static bool __time_critical_func(start_exi_dma)(uint32_t channels) {
     uint32_t irq_state = save_and_disable_interrupts();
@@ -242,10 +243,36 @@ static void __time_critical_func(init_pio)(void) {
     );
 }
 
-static void __time_critical_func(card_deselected)(uint gpio, uint32_t event_mask) {
-    if (gpio == PIN_GC_SEL && (event_mask & GPIO_IRQ_EDGE_RISE)) {
-        reset_pio();
-    }
+/* Drop whatever is queued for MISO: the TX DMA, the FIFO and the rest of
+ * the byte in the writer, which then waits for data at its byte loop */
+static void __time_critical_func(flush_writer)(void) {
+    stop_exi_dma(DMA_BLOCK_READ_CHAN, false);
+    pio_sm_clear_fifos(pio0, dat_writer.sm);
+    pio_sm_exec(pio0, dat_writer.sm, pio_encode_out(pio_null, 32));
+    pio_sm_exec(pio0, dat_writer.sm, pio_encode_jmp(dat_writer.offset + dat_writer_wrap_target));
+}
+
+/*
+ * SEL rising edge, the end of a transaction. Hosts select again right away:
+ * libogc2 sends Clear Status 25-125 ns after the deselect of Read Status. So
+ * nothing here may restart the state machines (a restart lost or garbled the
+ * next command). They stay byte-aligned on their own: EXI always clocks whole
+ * bytes, and cmd_reader only samples while selected.
+ *
+ * What the host clocked after the handler stopped listening is still in the
+ * RX FIFO; it is dropped here. The next command cannot be in there yet: its
+ * first byte takes 8 clocks (500 ns at 16 MHz) after the select, and this
+ * runs well before that.
+ */
+static void __time_critical_func(card_deselected)(void) {
+    iobank0_hw->intr[PIN_GC_SEL / 8] = GPIO_IRQ_EDGE_RISE << (4 * (PIN_GC_SEL % 8));
+    stop_exi_dma(DMA_WAIT_CHAN, true);
+    stop_exi_dma(DMA_WRITE_CHAN, true);
+    while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
+        (void)pio0->rxf[cmd_reader.sm];
+    flush_writer();
+    pio_sm_exec(pio0, dat_writer.sm, pio_encode_set(pio_pins, 1));
+    reset = 1;
 }
 
 static inline uint8_t receive_byte(uint8_t *cmd) {
@@ -606,10 +633,7 @@ static bool __time_critical_func(mc_block_queue)(void) {
 /* Another MCE command came instead: drop the queued sector from the writer */
 static void __time_critical_func(mc_block_unqueue)(void) {
     uint32_t irq_state = save_and_disable_interrupts();
-    stop_exi_dma(DMA_BLOCK_READ_CHAN, false);
-    pio_sm_clear_fifos(pio0, dat_writer.sm);
-    pio_sm_exec(pio0, dat_writer.sm, pio_encode_out(pio_null, 32));
-    pio_sm_exec(pio0, dat_writer.sm, pio_encode_jmp(dat_writer.offset + dat_writer_wrap_target));
+    flush_writer();
     restore_interrupts(irq_state);
 }
 
@@ -925,47 +949,6 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
     }
 }
 
-static gpio_irq_callback_t callbacks[NUM_CORES];
-
-static void __time_critical_func(RAM_gpio_acknowledge_irq)(uint gpio, uint32_t events) {
-    check_gpio_param(gpio);
-
-    iobank0_hw->intr[gpio / 8] = events << (4 * (gpio % 8));
-}
-
-static void __time_critical_func(RAM_gpio_default_irq_handler)(void) {
-    uint core = get_core_num();
-    gpio_irq_callback_t callback = callbacks[core];
-    io_bank0_irq_ctrl_hw_t *irq_ctrl_base = core ? &iobank0_hw->proc1_irq_ctrl : &iobank0_hw->proc0_irq_ctrl;
-    for (uint gpio = 0; gpio < NUM_BANK0_GPIOS; gpio += 8) {
-        uint32_t events8 = irq_ctrl_base->ints[gpio >> 3u];
-        // note we assume events8 is 0 for non-existent GPIO
-        for (uint i = gpio; events8 && i < gpio + 8; i++) {
-            uint32_t events = events8 & 0xfu;
-            if (events) {
-                RAM_gpio_acknowledge_irq(i, events);
-                if (callback) {
-                    callback(i, events);
-                }
-            }
-            events8 >>= 4;
-        }
-    }
-}
-
-static void my_gpio_set_irq_callback(gpio_irq_callback_t callback) {
-    uint core = get_core_num();
-    if (callbacks[core]) {
-        if (!callback) {
-            irq_remove_handler(IO_IRQ_BANK0, RAM_gpio_default_irq_handler);
-        }
-        callbacks[core] = callback;
-    } else if (callback) {
-        callbacks[core] = callback;
-        irq_add_shared_handler(IO_IRQ_BANK0, RAM_gpio_default_irq_handler, GPIO_IRQ_CALLBACK_ORDER_PRIORITY);
-    }
-}
-
 void gc_memory_card_main(void) {
     multicore_lockout_victim_init();
     init_pio();
@@ -976,7 +959,8 @@ void gc_memory_card_main(void) {
     gc_us_startup = time_us_64();
     log(LOG_TRACE, "Secondary core!\n");
 
-    my_gpio_set_irq_callback(card_deselected);
+    /* Core 1 owns IO_IRQ_BANK0 while the card runs (as SDGecko Mode does) */
+    irq_set_exclusive_handler(IO_IRQ_BANK0, card_deselected);
     irq_set_enabled(IO_IRQ_BANK0, true);
     pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, false);
     critical_section_init(&exit_crit);
@@ -1034,8 +1018,7 @@ void gc_memory_card_stop(void) {
 
     multicore_reset_core1();
 
-    callbacks[1] = NULL;
-    irq_remove_handler(IO_IRQ_BANK0, RAM_gpio_default_irq_handler);
+    irq_remove_handler(IO_IRQ_BANK0, card_deselected);
     critical_section_deinit(&exit_crit);
 
     pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
