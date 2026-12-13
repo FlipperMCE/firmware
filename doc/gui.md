@@ -37,9 +37,17 @@ While a card is being loaded from or created on the microSD, the progress and tr
 
 ## MMCE Exclusive Mode
 
-<img src="images/gui/sd-mode.png" width="256" alt="SD mode screen">
+| Idle | Reading and writing | SD errors |
+| --- | --- | --- |
+| <img src="images/gui/exclusive-idle.png" width="256" alt="MMCE exclusive mode screen, idle"> | <img src="images/gui/exclusive-active.png" width="256" alt="MMCE exclusive mode screen with activity indicators"> | <img src="images/gui/exclusive-errors.png" width="256" alt="MMCE exclusive mode screen with SD errors"> |
 
-Shown while a loader such as Swiss uses the microSD in exclusive mode (see [MMCE Support](features.md#mmce-support)). The memory card is turned off meanwhile. The main screen returns when the loader leaves exclusive mode, e.g. when it boots a game.
+Shown while a loader such as Swiss uses the microSD in exclusive mode (see [MMCE Support](features.md#mmce-support)). The memory card is turned off meanwhile. The screen follows the layout of the [SDGecko Mode](#sdgecko-mode) screen:
+
+- **Top line:** an SD card icon with the size of the microSD, and the GameCube icon.
+- **Read** and **Write:** the amount of data the GameCube read and wrote since exclusive mode started. The dot in the top right of each lights up while data is transferred.
+- **Text line:** `MMCE Exclusive`, or the number of failed microSD reads and writes if there were any.
+
+The buttons do nothing while the GameCube owns the microSD. The main screen returns when the loader leaves exclusive mode, e.g. when it boots a game.
 
 ## SDGecko Mode
 

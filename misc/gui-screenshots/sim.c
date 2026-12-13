@@ -129,10 +129,17 @@ int main(int argc, char **argv) {
     key(INPUT_KEY_ENTER);
     shot("menu-info");
 
-    /* Exclusive MMCE access (block device mode) */
-    ui_state = UI_STATE_SD_MODE;
-    step(100);
-    shot("sd-mode");
+    /* MMCE exclusive mode: a loader such as Swiss owns the microSD */
+    gui_activate_sd_mode();
+    step(300);
+    shot("exclusive-idle");
+    sim.mmce_read = 2048u * 1184u + 700u;
+    sim.mmce_written = 2048u * 2u + 64u;
+    step(300);
+    shot("exclusive-active");
+    sim.mmce_errors = 2;
+    step(600);
+    shot("exclusive-errors");
 
     /* Switching to SDGecko Mode */
     gui_mode_switching();

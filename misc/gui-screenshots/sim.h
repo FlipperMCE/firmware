@@ -10,6 +10,7 @@ typedef struct {
     const char *folder;    /* card folder, e.g. "Card1" or a game ID folder */
     const char *title;     /* channel / game name shown on the main screen */
     uint32_t sd_sectors, sd_read, sd_written, sd_write_errors; /* SD Gecko status */
+    uint32_t mmce_read, mmce_written, mmce_errors;             /* MMCE exclusive mode */
     uint32_t gecko_from_gc, gecko_to_gc;                       /* USB Gecko status */
     uint32_t gecko_backlog;
     bool gecko_port_open;

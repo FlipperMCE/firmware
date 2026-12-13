@@ -5,6 +5,7 @@
 #include "sim.h"
 #include "gc/gc_cardman.h"
 #include "gc/sdgecko/sdgecko.h"
+#include "gc/mmceman/gc_mmceman_block_commands.h"
 #include "gc/usbgecko/usbgecko.h"
 #include "device_mode.h"
 #include "input.h"
@@ -80,6 +81,13 @@ void gc_mmceman_prev_idx(bool d) { (void)d; }
 void sdgecko_get_status(sdgecko_status_t *status) {
     *status = (sdgecko_status_t){sim.sd_sectors, sim.sd_read, sim.sd_written, sim.sd_write_errors};
 }
+uint32_t sd_sector_count(void) { return sim.sd_sectors; }
+
+/* MMCE exclusive mode */
+void gc_mmceman_block_get_status(gc_mmceman_block_status_t *status) {
+    *status = (gc_mmceman_block_status_t){sim.mmce_read, sim.mmce_written, sim.mmce_errors};
+}
+
 device_mode_t device_mode_get(void) { return (device_mode_t)sim.mode; }
 bool device_mode_request(device_mode_t mode) { (void)mode; return true; }
 bool gecko_mode_running(void) { return sim.mode != DEVICE_MODE_MC; }

@@ -782,7 +782,7 @@ static void update_exclusive_screen(bool force) {
     if (st.errors)
         lv_label_set_text_fmt(exclusive_screen.text, "SD errors: %lu", (unsigned long)st.errors);
     else
-        lv_label_set_text_static(exclusive_screen.text, "MMCE Exclusive Mode");
+        lv_label_set_text_static(exclusive_screen.text, "MMCE Exclusive");
     shown = st;
 }
 
