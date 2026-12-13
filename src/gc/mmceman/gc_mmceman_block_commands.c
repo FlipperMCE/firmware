@@ -47,17 +47,17 @@ bool __time_critical_func(gc_mmceman_block_request_read_sector)(uint32_t sector,
         return false;
 
     critical_section_enter_blocking(&sd_ops_crit);
-    /* A new read replaces one the host gave up on (reset, missed INT). */
-    bool accepted = sd_write_op.remaining == 0;
-    if (accepted) {
-        cancel_read();
-        read_sectors_remaining = count;
-        schedule_read(sd_read_front, sector);
-        if (count > 1)
-            schedule_read(sd_read_back, sector + 1);
-    }
+    /* A new request replaces any the host gave up on (reset, missed INT,
+     * timeout): the protocol has no error reply, a refusal only withholds
+     * the INT and the host waits for it. */
+    cancel_read();
+    sd_write_op.remaining = 0;
+    read_sectors_remaining = count;
+    schedule_read(sd_read_front, sector);
+    if (count > 1)
+        schedule_read(sd_read_back, sector + 1);
     critical_section_exit(&sd_ops_crit);
-    return accepted;
+    return true;
 }
 
 /* A terminal result with no buffer means the transfer was aborted. */
@@ -93,9 +93,10 @@ bool __time_critical_func(gc_mmceman_block_request_write_sector)(uint32_t sector
         return false;
 
     critical_section_enter_blocking(&sd_ops_crit);
-    bool accepted = gc_cardman_is_sd_mode() && read_sectors_remaining == 0
-        && sd_write_op.remaining == 0;
+    bool accepted = gc_cardman_is_sd_mode();
     if (accepted) {
+        /* Replaces a request the host gave up on, as a new read does. */
+        cancel_read();
         sd_write_op.block_num = sector;
         sd_write_op.remaining = count;
         sd_write_op.result = 0;

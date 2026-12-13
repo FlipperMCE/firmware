@@ -26,6 +26,7 @@
 - Fixed games booted from MMCE starting while FlipperMCE still reloaded its memory card: leaving exclusive mode now completes only once the card is back, which libogc2 (Swiss) already waits for.
 - Fixed commands sent right after a deselect being lost or garbled: libogc2 and the Nintendo SDK select again within 25-150 ns, e.g. Clear Status right after Read Status, while FlipperMCE restarted its receiver on every deselect. A lost Clear Status made formatting and saving from current libogc2 homebrew fail (I/O error) and kept card switches by game ID pending ("busy"). The receiver now only samples while the card is selected and needs no restart.
 - Fixed MMCE block reads and writes getting lost when the console deselected the card before FlipperMCE had read the whole command (such as the sector range of a read), which stalled Swiss's in-game MMCE patch. Bytes of a command still being read are now kept after the deselect.
+- Fixed MMCE block reads and writes hanging the console after an abandoned one: a write pending after a reset or timeout refused every read, and a pending read refused every write. Refused requests send no INT, so libogc2 waited forever. A new request now replaces any pending one.
 
 - Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
 - Fixed MMCE block reads by loaders that read the sector right after the read command, such as older gekkoboot builds: the data arrived one byte late and booting from MMCE failed.
