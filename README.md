@@ -4,6 +4,8 @@
 
 # FlipperMCE Firmware
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/bbsan2k)
+
 FlipperMCE is a GameCube *MemoryCard Emulator* that is heavily based on sd2psx by developer @xyzz (see [here](https://github.com/sd2psx)). It keeps its memory cards as files on a microSD card and adds the following features:
 
 - **GameCube:** Game ID switching
