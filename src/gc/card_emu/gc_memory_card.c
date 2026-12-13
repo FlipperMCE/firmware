@@ -34,6 +34,11 @@
 static uint64_t gc_us_startup;
 
 volatile int reset;
+/* RX FIFO bytes of ended transactions (rx_ended), of which the handler still
+ * running may read the first rx_left, see card_deselected(). rx_done: the
+ * handler reads no more, the deselect drops them right away. */
+static volatile uint8_t rx_ended, rx_left;
+static volatile bool rx_done;
 
 typedef struct {
     uint32_t offset;
@@ -267,17 +272,32 @@ static void __time_critical_func(flush_writer)(void) {
  * next command). They stay byte-aligned on their own: EXI always clocks whole
  * bytes, and cmd_reader only samples while selected.
  *
- * What the host clocked after the handler stopped listening is still in the
- * RX FIFO; it is dropped here. The next command cannot be in there yet: its
- * first byte takes 8 clocks (500 ns at 16 MHz) after the select, and this
- * runs well before that.
+ * The RX FIFO keeps what the host clocked: the handler may not have read all
+ * of it yet (a long command arrives in one transaction). Everything in there
+ * belongs to the transaction that ended, the next command cannot be in there
+ * yet: its first byte takes 8 clocks (500 ns at 16 MHz) after the select, and
+ * this runs well before that. The handler can read these bytes still;
+ * begin_transaction() drops the rest.
  */
 static void __time_critical_func(card_deselected)(void) {
     iobank0_hw->intr[PIN_GC_SEL / 8] = GPIO_IRQ_EDGE_RISE << (4 * (PIN_GC_SEL % 8));
     stop_exi_dma(DMA_WAIT_CHAN, true);
     stop_exi_dma(DMA_WRITE_CHAN, true);
-    while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
-        (void)pio0->rxf[cmd_reader.sm];
+    /* Overrun: nobody read the bytes clocked (replies), and cmd_reader holds
+     * one more until there is room. Drop it all, as for a finished handler. */
+    const uint32_t rx_stall = 1u << (PIO_FDEBUG_RXSTALL_LSB + cmd_reader.sm);
+    if (rx_done || (pio0->fdebug & rx_stall)) {
+        pio0->fdebug = rx_stall;
+        while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
+            (void)pio0->rxf[cmd_reader.sm];
+        rx_ended = 0;
+        rx_left = 0;
+    } else {
+        rx_ended = (uint8_t)pio_sm_get_rx_fifo_level(pio0, cmd_reader.sm);
+        /* Deselected again before the handler caught up: the newer bytes are not its */
+        if (!reset)
+            rx_left = rx_ended;
+    }
     flush_writer();
     pio_sm_exec(pio0, dat_writer.sm, pio_encode_set(pio_pins, 1));
     reset = 1;
@@ -285,11 +305,34 @@ static void __time_critical_func(card_deselected)(void) {
 
 static inline uint8_t receive_byte(uint8_t *cmd) {
     uint32_t irq_state = save_and_disable_interrupts();
-    bool selected = !reset;
-    if (selected)
+    bool ok = !reset || rx_left;
+    if (ok)
         *cmd = (uint8_t)pio_sm_get(pio0, cmd_reader.sm);
+    if (ok && reset) {
+        rx_left--;
+        rx_ended--;
+    }
     restore_interrupts(irq_state);
-    return selected ? RECEIVE_OK : RECEIVE_RESET;
+    return ok ? RECEIVE_OK : RECEIVE_RESET;
+}
+
+/* After the deselect: drops what the last handler left unread */
+static inline __attribute__((always_inline)) void begin_transaction(void) {
+    /* Usually the deselect dropped them already. Clear rx_done last: a
+     * deselect in between then drops the bytes of that transaction too. */
+    if (!rx_ended) {
+        reset = 0;
+        rx_done = false;
+        return;
+    }
+    uint32_t irq_state = save_and_disable_interrupts();
+    for (; rx_ended && !pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm); rx_ended--)
+        (void)pio0->rxf[cmd_reader.sm];
+    rx_ended = 0;
+    rx_left = 0;
+    rx_done = false;
+    reset = 0;
+    restore_interrupts(irq_state);
 }
 
 uint8_t __time_critical_func(gc_receive)(uint8_t *cmd) {
@@ -327,6 +370,7 @@ static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t d
 }
 
 static bool __time_critical_func(wait_for_deselect)(void) {
+    rx_done = true;
     while (!reset) {
         if (mc_exit_request == MC_EXIT_NOW)
             return false;
@@ -776,7 +820,7 @@ static void __time_critical_func(mc_pre_loop)(void) {
     if (!wait_for_deselect())
         return;
 
-    reset = 0;
+    begin_transaction();
 
     if (!pre_loop_receive(&cmd))
         return;
@@ -812,6 +856,7 @@ static void __time_critical_func(mc_main_loop)(void) {
     while (mc_exit_request != MC_EXIT_NOW) {
         /* Between commands: also take a pending exit while the console keeps
          * the card selected (switched off during a transaction) */
+        rx_done = true;
         while (!reset) {
             if (mc_exit_request == MC_EXIT_NOW
                 || (mc_exit_request != MC_EXIT_NONE && exit_at_idle()))
@@ -819,7 +864,7 @@ static void __time_critical_func(mc_main_loop)(void) {
             service_completion();
         }
 
-        reset = 0;
+        begin_transaction();
 
         res = gc_receiveFirst(&cmd);
         if (res == RECEIVE_EXIT)
