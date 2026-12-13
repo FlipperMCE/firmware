@@ -4,7 +4,8 @@
 
 ### Features
 
-- MMCE exclusive mode now shows the SD card size and the sectors read and written, like SDGecko Mode.
+- Added a global `MaxChannels` setting for memory cards (1-255, 8 by default), with per-card overrides. A card on a channel above a lowered limit moves to the highest allowed one.
+- MMCE exclusive mode now shows the size of the microSD and the amount of data read and written, like SDGecko Mode.
 - Added SDGecko Mode: FlipperMCE emulates an SD Gecko with the whole microSD, at up to 27 MHz. It is switched in place from the menu, over USB or by the GameCube, and remembered across restarts.
 - Added USB Gecko Mode: FlipperMCE emulates a USB Gecko and carries its data over a second USB serial port, for console output and DOL uploads. Output sent while no terminal is open is kept in the PSRAM (up to 8 MB). It is switched like SDGecko Mode.
 - Added an optional FTDI-style device for USB Gecko Mode (build option `FLIPPERMCE_USBGECKO_FTDI`), with USB IDs supplied by the user in `.flippermce/USBGeckoFTDI.ini`. The menu offers it only when that file is present.
@@ -18,6 +19,9 @@
 ### Fixes
 
 - Fixed FlipperMCE freezing when opening the display contrast setting: the display ran out of memory for the page.
+- Fixed settings changed while the microSD is in use by a gecko mode or exclusive MMCE being lost: they are written to `settings.ini` once FlipperMCE has the microSD back.
+- Fixed unnecessary card reloads when changing channels on a single-channel card.
+- Fixed new card image creation seeking to an incorrect offset.
 - Fixed USB Gecko Mode not being detected by current libogc2 programs while data from the computer was waiting, and `usb_flush()` stopping early.
 - Fixed switching straight between SDGecko Mode and USB Gecko Mode, which showed "Busy".
 - Fixed FlipperMCE freezing when switching into or out of USB Storage or USB Gecko Mode: the USB stack now restarts from scratch for the new device, like sd2psXtd.
@@ -29,7 +33,6 @@
 - Fixed commands sent right after a deselect being lost or garbled: libogc2 and the Nintendo SDK select again within 25-150 ns, e.g. Clear Status right after Read Status, while FlipperMCE restarted its receiver on every deselect. A lost Clear Status made formatting and saving from current libogc2 homebrew fail (I/O error) and kept card switches by game ID pending ("busy"). The receiver now only samples while the card is selected and needs no restart.
 - Fixed MMCE block reads and writes getting lost when the console deselected the card before FlipperMCE had read the whole command (such as the sector range of a read), which stalled Swiss's in-game MMCE patch. Bytes of a command still being read are now kept after the deselect.
 - Fixed MMCE block reads and writes hanging the console after an abandoned one: a write pending after a reset or timeout refused every read, and a pending read refused every write. Refused requests send no INT, so libogc2 waited forever. A new request now replaces any pending one.
-
 - Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
 - Fixed MMCE block reads by loaders that read the sector right after the read command, such as older gekkoboot builds: the data arrived one byte late and booting from MMCE failed.
 - Fixed the memory card not being detected by games after booting from MMCE: a card switch no longer waits for a pending MMCE interrupt.
@@ -43,11 +46,9 @@
 ### Changed behavior
 
 - The USB-CDC command interface follows sd2psXtd's: a `> ` prompt with echo and Backspace, sd2psXtd's command names (`card up|down`, `channel up|down`, `set card|channel|game ...`, `set mode ...`) and messages, a multi-line `version`, `ls` with up to 512 entries, and `reset bl` / `reset dev` in every build. FlipperMCE's earlier spellings (`card next`, `game ID`, `c+`, `sdg`, ...) are gone.
-
 - SDGecko Mode and USB Gecko Mode share their buffers with the memory card's write tracking, and release builds no longer reserve a debug log buffer: about 15 KB less RAM in use.
-
 - `picotool reboot -u` and 1200 baud on the serial port reboot into the bootloader in every build, like sd2psXtd.
-- Reworked the display to follow the sd2psXtd GUI: main screen with card status header, menu with scrolling pages, and a new SDGecko Mode screen.
+- Reworked the display to follow the sd2psXtd GUI: main screen with card status header, menu with scrolling pages, and screens for SDGecko Mode, USB Gecko Mode and MMCE exclusive mode.
 - Redrew the GameCube icon, and replaced the encoding letter after the block count with a **W** or **J** badge next to the icon.
 - Game ID cards are shown without the `DL-DOL-` prefix of their folder, e.g. `GALE-USA`.
 - OLED frames are sent with DMA (build option `FLIPPERMCE_OLED_DMA`).

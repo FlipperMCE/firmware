@@ -23,6 +23,7 @@ CardRestore=ON
 GameID=ON
 Encoding=WORLD
 CardSize=64
+MaxChannels=8
 ```
 
 | Setting       | Values                                |
@@ -32,6 +33,9 @@ CardSize=64
 | GameID        | `ON`, `OFF`                           |
 | Encoding      | `WORLD`, `JAP`                        |
 | CardSize      | `4`, `8`, `16`, `32`, `64` (MBit)     |
+| MaxChannels   | `1`–`255`                             |
+
+`MaxChannels` sets the default number of channels per card (8 by default). A per-card `MaxChannels` setting overrides it. Larger values count as 255 in both places.
 
 Display preferences such as the timeouts, contrast and tap action, as well as the SDGecko Mode, are stored on the device only.
 

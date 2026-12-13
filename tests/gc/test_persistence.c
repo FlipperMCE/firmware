@@ -47,6 +47,43 @@ int gc_dirty_activity;
 
 static uint64_t time_us_64(void) { return now; }
 
+/* Small in-memory image that rejects seeks past EOF, like SdFat. */
+static uint8_t test_image[3 * SEGMENT_SIZE];
+static uint32_t test_position, test_size;
+static unsigned test_seeks;
+
+int sd_seek(int fd, int32_t offset, int whence) {
+    assert(fd == 3 && whence == SEEK_SET && offset >= 0);
+    ++test_seeks;
+    if ((uint32_t)offset > test_size)
+        return -1;
+    test_position = (uint32_t)offset;
+    return 0;
+}
+int sd_read(int fd, void *buffer, size_t count) {
+    assert(fd == 3 && test_position + count <= test_size);
+    memcpy(buffer, test_image + test_position, count);
+    test_position += count;
+    return (int)count;
+}
+int sd_write(int fd, void *buffer, size_t count) {
+    assert(fd == 3 && test_position + count <= sizeof(test_image));
+    memcpy(test_image + test_position, buffer, count);
+    test_position += count;
+    if (test_size < test_position)
+        test_size = test_position;
+    return (int)count;
+}
+void sd_flush(int fd) { assert(fd == 3); }
+void psram_wait_for_dma(void) {}
+void psram_read_dma(uint32_t addr, void *buf, size_t size, void (*cb)(void)) {
+    assert(size == SEGMENT_SIZE && !cb);
+    memset(buf, (int)(addr / SEGMENT_SIZE + 1), size);
+}
+void psram_write_dma(uint32_t addr, void *buf, size_t size, void (*cb)(void)) {
+    (void)addr; (void)buf; (void)size; (void)cb;
+}
+
 bool gc_memory_card_exit(void) {
     assert(worker_running);
     worker_running = false;
@@ -112,7 +149,16 @@ void gc_open_card(void) {
 bool input_is_any_down(void) { return false; }
 void gui_request_refresh(void) {}
 void gui_activate_sd_mode(void) {}
+void gc_mmceman_block_reset_status(void) {}
 bool settings_get_gc_game_id(void) { return true; }
+bool settings_get_gc_card_restore(void) { return true; }
+void settings_get_gc_last_card(uint8_t *state, int *card, int *chan, char *folder) {
+    *state = GC_CM_STATE_NAMED;
+    *card = 1;
+    *chan = 4;
+    strcpy(folder, "Single");
+}
+void game_db_extract_game_id(const char *id, char *out) { (void)id; out[0] = '\0'; }
 
 bool try_set_named_card_folder(const char *home, int idx, char *name, size_t size) {
     (void)home;
@@ -124,7 +170,7 @@ bool try_set_named_card_folder(const char *home, int idx, char *name, size_t siz
 
 uint8_t card_config_get_max_channels(const char *folder, const char *base) {
     assert(strcmp(folder, base) == 0);
-    return strcmp(folder, "Card2") == 0 ? 4 : 8;
+    return strcmp(folder, "Single") == 0 ? 1 : strcmp(folder, "Card2") == 0 ? 4 : 8;
 }
 
 void card_config_get_card_folder(const char *id, char *folder, size_t size) {
@@ -158,6 +204,58 @@ static void assert_old_image(void) {
     assert(card_switches == 0 && gc_cardman_needs_update());
     assert(gc_cardman_is_accessible() && gc_cardman_is_segment_available(17));
     assert(strcmp(open_path, old_image) == 0);
+}
+
+static void test_create_image_offsets(void) {
+    memset(test_image, 0, sizeof(test_image));
+    test_position = test_size = test_seeks = 0;
+    gc_cardman_fd = 3;
+    card_size = sizeof(test_image);
+    cardman_segments_done = 0;
+    cardman_operation = CARDMAN_CREATE;
+    cardman_cb = NULL;
+    gc_cardman_continue();
+    assert(cardman_operation == CARDMAN_IDLE);
+    assert(test_size == sizeof(test_image) && test_seeks == 3);
+    for (size_t i = 0; i < sizeof(test_image); ++i)
+        assert(test_image[i] == i / SEGMENT_SIZE + 1);
+}
+
+static void test_channel_switches(void) {
+    set_default_card();
+    assert(strcmp(folder_name, "Single") == 0 && card_chan == 1);
+    strcpy(folder_name, "Single");
+    card_chan = 1;
+    needs_update = false;
+    gc_cardman_next_channel();
+    assert(card_chan == 1 && !needs_update);
+    gc_cardman_prev_channel();
+    assert(card_chan == 1 && !needs_update);
+
+    needs_update = true;
+    gc_cardman_next_channel();
+    gc_cardman_prev_channel();
+    assert(card_chan == 1 && needs_update);
+
+    strcpy(folder_name, "Card2");
+    needs_update = false;
+    gc_cardman_prev_channel();
+    assert(card_chan == 4 && needs_update);
+    needs_update = false;
+    gc_cardman_next_channel();
+    assert(card_chan == 1 && needs_update);
+    needs_update = false;
+    gc_cardman_next_channel();
+    assert(card_chan == 2 && needs_update);
+
+    /* MaxChannels lowered on the microSD while on a higher channel */
+    card_chan = 8;
+    gc_cardman_prev_channel();
+    assert(card_chan == 4);
+    card_chan = 8;
+    gc_cardman_next_channel();
+    assert(card_chan == 1);
+    needs_update = false;
 }
 
 static void test_normal_switch(void) {
@@ -215,6 +313,8 @@ static void test_raw_handoff(void) {
 }
 
 int main(void) {
+    test_create_image_offsets();
+    test_channel_switches();
     test_normal_switch();
     test_raw_handoff();
     puts("GameCube card persistence tests passed");

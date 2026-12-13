@@ -12,7 +12,6 @@
 #include "game_db/game_db.h"
 #include "hardware/timer.h"
 
-#include "pico.h"
 #include "gc_dirty.h"
 #include "psram/psram.h"
 
@@ -124,6 +123,9 @@ static void set_default_card() {
     }
     if (folder_name[0] == 0x00)
         snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
+    uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
+    if (card_chan > max_chan)
+        card_chan = max_chan;
 }
 
 static bool try_set_game_id_card() {
@@ -403,10 +405,9 @@ static void gc_cardman_continue(void) {
             if (segment_idx == -1) {
                 gc_dirty_unlock();
                 cardman_operation = CARDMAN_IDLE;
-                uint64_t end = time_us_64();
 
-                log(LOG_INFO, "took = %.2f s; SD read speed = %.2f kB/s\n", (double)(end - cardprog_start) / 1e6,
-                    1000000.0 * card_size / (double)(end - cardprog_start) / 1024);
+                log(LOG_INFO, "took = %.2f s; SD read speed = %.2f kB/s\n", (double)(time_us_64() - cardprog_start) / 1e6,
+                    1000000.0 * card_size / (double)(time_us_64() - cardprog_start) / 1024);
                 if (cardman_cb)
                     cardman_cb(100, true);
                 break;
@@ -444,33 +445,34 @@ static void gc_cardman_continue(void) {
         uint64_t slice_start = time_us_64();
         while ((time_us_64() - slice_start < MAX_SLICE_LENGTH)) {
             cardprog_pos = (uint32_t)cardman_segments_done * SEGMENT_SIZE;
-            sd_seek(gc_cardman_fd, (int32_t)(cardprog_pos * SEGMENT_SIZE), SEEK_SET);
             if (cardprog_pos >= card_size) {
                 sd_flush(gc_cardman_fd);
                 log(LOG_INFO, "OK!\n");
 
                 cardman_operation = CARDMAN_IDLE;
-                uint64_t end = time_us_64();
 
-                log(LOG_INFO, "took = %.2f s; SD write speed = %.2f kB/s\n", (double)(end - cardprog_start) / 1e6,
-                    1000000.0 * card_size / (double)(end - cardprog_start) / 1024);
+                log(LOG_INFO, "took = %.2f s; SD write speed = %.2f kB/s\n", (double)(time_us_64() - cardprog_start) / 1e6,
+                    1000000.0 * card_size / (double)(time_us_64() - cardprog_start) / 1024);
                 if (cardman_cb)
                     cardman_cb(100, true);
 
                 break;
             }
 
-                psram_wait_for_dma();
-                gc_dirty_lock();
+            if (sd_seek(gc_cardman_fd, (int32_t)cardprog_pos, SEEK_SET) != 0)
+                fatal("cannot init memcard\nseek");
 
-                // read back from PSRAM to make sure to retain already rewritten segments, if any
-                psram_read_dma(cardprog_pos, flushbuf, SEGMENT_SIZE, NULL);
-                psram_wait_for_dma();
+            psram_wait_for_dma();
+            gc_dirty_lock();
 
-                if (sd_write(gc_cardman_fd, flushbuf, SEGMENT_SIZE) != SEGMENT_SIZE)
-                    fatal("cannot init memcard");
+            // read back from PSRAM to make sure to retain already rewritten segments, if any
+            psram_read_dma(cardprog_pos, flushbuf, SEGMENT_SIZE, NULL);
+            psram_wait_for_dma();
 
-                gc_dirty_unlock();
+            if (sd_write(gc_cardman_fd, flushbuf, SEGMENT_SIZE) != SEGMENT_SIZE)
+                fatal("cannot init memcard");
+
+            gc_dirty_unlock();
 
 
             if (cardman_cb)
@@ -493,6 +495,11 @@ void gc_cardman_open(void) {
 
     sd_init(false);
     ensuredirs();
+
+    /* MaxChannels may have been lowered on the microSD since the channel was chosen */
+    uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
+    if (card_chan > max_chan)
+        card_chan = max_chan;
 
     snprintf(open_path, sizeof(open_path), "%s/%s/%s-%d.raw", cardhome, folder_name, folder_name, card_chan);
     /* this is ok to do on every boot because it wouldn't update if the value is the same as currently stored */
@@ -619,18 +626,22 @@ bool gc_cardman_set_channel(uint16_t chan_num) {
 
 void gc_cardman_next_channel(void) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
+    int previous_chan = card_chan;
     card_chan += 1;
     if (card_chan > max_chan)
         card_chan = CHAN_MIN;
-    needs_update = true;
+    if (card_chan != previous_chan)
+        needs_update = true;
 }
 
 void gc_cardman_prev_channel(void) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
+    int previous_chan = card_chan;
     card_chan -= 1;
-    if (card_chan < CHAN_MIN)
+    if (card_chan < CHAN_MIN || card_chan > max_chan)
         card_chan = max_chan;
-    needs_update = true;
+    if (card_chan != previous_chan)
+        needs_update = true;
 }
 
 

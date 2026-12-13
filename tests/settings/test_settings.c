@@ -13,6 +13,7 @@ static uint8_t flash[48];
 static bool core1_resident;
 static bool locked;
 static unsigned lockouts;
+static bool mounted = true, fail_write, fail_open;
 
 bool multicore_lockout_victim_is_initialized(unsigned core) {
     assert(core == 1);
@@ -52,15 +53,17 @@ void fatal(const char *format, ...) {
 static const char *sd_path(const char *path) { return path + (*path == '/'); }
 
 void sd_init(bool reinit) { assert(!reinit); }
+bool sd_is_mounted(void) { return mounted; }
 int sd_open(const char *path, int flags) {
-    assert(!locked);
+    assert(!locked && mounted);
+    if (fail_open && (flags & O_CREAT)) return -1;
     return open(sd_path(path), flags, 0600);
 }
 int sd_close(int fd) { return close(fd); }
 int sd_read(int fd, void *data, size_t size) { return (int)read(fd, data, size); }
-int sd_write(int fd, void *data, size_t size) { return (int)write(fd, data, size); }
-int sd_exists(const char *path) { return access(sd_path(path), F_OK) == 0; }
-int sd_mkdir(const char *path) { return mkdir(sd_path(path), 0700); }
+int sd_write(int fd, void *data, size_t size) { assert(mounted); return fail_write ? -1 : (int)write(fd, data, size); }
+int sd_exists(const char *path) { assert(mounted); return access(sd_path(path), F_OK) == 0; }
+int sd_mkdir(const char *path) { assert(mounted); return mkdir(sd_path(path), 0700); }
 
 #if !defined(__APPLE__)
 size_t strlcpy(char *dest, const char *src, size_t size) {
@@ -85,7 +88,9 @@ static void expect_encoding(const char *encoding) {
 static void test_settings(void) {
     settings_init();
     assert(!settings_get_gc_encoding());
+    assert(settings_get_gc_maxchannels() == 8);
     expect_encoding("Encoding=WORLD\n");
+    expect_encoding("MaxChannels=8\n");
 
     settings_set_gc_encoding(true);
     expect_encoding("Encoding=JAP\n");
@@ -128,7 +133,92 @@ static void test_settings(void) {
     assert(lockouts == 1);
     settings_set_gc_encoding(false);
     expect_encoding("Encoding=WORLD\n");
-    assert(lockouts == 2 && !locked);
+    /* The change with its pending marker, then the marker cleared once on the SD */
+    assert(lockouts == 3 && !locked);
+}
+
+static void test_handoff(void) {
+    /* Local changes while the console owns the card must never touch SD. */
+    mounted = false;
+    settings_set_gc_encoding(true);
+    settings_set_display_flipped(true);
+    settings_set_display_contrast(42); /* flash-only setting */
+    settings_init(); /* reboot while the filesystem remains unavailable */
+    assert(settings_get_gc_encoding() && settings_get_display_flipped());
+    FILE *file = fopen(".flippermce/settings.ini", "w");
+    assert(file);
+    fputs("[General]\nFlippedScreen=OFF\n[GC]\nEncoding=WORLD\nGameID=OFF\nMaxChannels=12\n", file);
+    fclose(file);
+    mounted = true;
+    settings_load_sd();
+    assert(settings_get_gc_encoding() && settings_get_display_flipped());
+    assert(!settings_get_gc_game_id() && settings_get_gc_maxchannels() == 12);
+    expect_encoding("Encoding=JAP\n");
+    expect_encoding("MaxChannels=12\n");
+
+    /* A failed open leaves the changes pending across the next handoff. */
+    fail_open = true;
+    settings_set_gc_encoding(false);
+    fail_open = false;
+    mounted = false;
+    file = fopen(".flippermce/settings.ini", "w");
+    assert(file);
+    fputs("[GC]\nEncoding=JAP\nGameID=ON\n", file);
+    fclose(file);
+    mounted = true;
+    settings_load_sd();
+    assert(!settings_get_gc_encoding() && settings_get_gc_game_id());
+    expect_encoding("Encoding=WORLD\n");
+
+    /* A short/failed write must remain pending and be retried. */
+    fail_write = true;
+    settings_set_gc_encoding(true);
+    fail_write = false;
+    settings_set_display_contrast(43);
+    expect_encoding("Encoding=JAP\n");
+}
+
+static void load_channel_limit(const char *value) {
+    FILE *file = fopen(".flippermce/settings.ini", "w");
+    assert(file);
+    fprintf(file, "[GC]\nMaxChannels=%s\n", value);
+    fclose(file);
+    settings_load_sd();
+}
+
+static void test_channel_limit(void) {
+    load_channel_limit("1");
+    assert(settings_get_gc_maxchannels() == 1);
+    assert(card_config_get_max_channels("missing", "missing") == 1);
+    settings_init();
+    assert(settings_get_gc_maxchannels() == 1);
+    settings_set_gc_game_id(!settings_get_gc_game_id());
+    expect_encoding("MaxChannels=1\n");
+
+    load_channel_limit("0");
+    assert(settings_get_gc_maxchannels() == 1);
+    load_channel_limit("-1");
+    assert(settings_get_gc_maxchannels() == 1);
+    load_channel_limit("999");
+    assert(settings_get_gc_maxchannels() == 255);
+    load_channel_limit("3");
+    assert(settings_get_gc_maxchannels() == 3);
+}
+
+/* A malformed line, e.g. a user's note, loses only that line */
+static void test_malformed_line(void) {
+    FILE *file = fopen(".flippermce/settings.ini", "w");
+    assert(file);
+    fputs("[GC]\nEncoding=WORLD\n", file);
+    fclose(file);
+    settings_load_sd();
+    assert(!settings_get_gc_encoding());
+    file = fopen(".flippermce/settings.ini", "w");
+    assert(file);
+    fputs("[GC]\n// my settings\nEncoding=JAP\nMaxChannels=5\n", file);
+    fclose(file);
+    settings_load_sd();
+    assert(settings_get_gc_encoding() && settings_get_gc_maxchannels() == 5);
 }
 
 static void write_image(const char *path, uint8_t value, size_t size) {
@@ -158,6 +248,12 @@ static void test_card_config(void) {
     fclose(file);
     assert(card_config_get_gc_cardsize(folder, folder) == 16);
     assert(card_config_get_max_channels(folder, folder) == 12);
+    file = fopen(path, "w");
+    assert(file);
+    fputs("[ChannelName]\n1=", file);
+    fprintf(file, "%0127d\n[Settings]\nCardSize=16\nMaxChannels=256\n", 0);
+    fclose(file);
+    assert(card_config_get_max_channels(folder, folder) == 255); /* capped, as in settings.ini */
 
     char title[127] = {0};
     card_config_read_channel_name(folder, folder, "1", title, sizeof(title));
@@ -184,6 +280,9 @@ static void test_card_config(void) {
 
 int main(void) {
     test_settings();
+    test_handoff();
+    test_channel_limit();
+    test_malformed_line();
     test_card_config();
     puts("Settings and card configuration tests passed");
     return 0;

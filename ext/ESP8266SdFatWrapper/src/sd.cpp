@@ -21,10 +21,11 @@ extern "C" {
 static SdFat sd;
 static File files[NUM_FILES + 1];
 static bool initialized = false;
+static bool mounted = false;
 
 extern "C" void sd_init(bool reinit) {
     if (reinit) {
-        sd.volumeBegin();
+        mounted = sd.volumeBegin();
         return;
     }
     if (!initialized) {
@@ -62,6 +63,7 @@ extern "C" void sd_init(bool reinit) {
             }
         }
         initialized = true;
+        mounted = true;
     }
 }
 
@@ -69,6 +71,7 @@ extern "C" void sd_unmount() {
     if (initialized) {
         sd_sync_cache();
         sd.end();
+        mounted = false;
     }
 }
 
@@ -90,11 +93,17 @@ extern "C" bool sd_unmount_checked(void) {
     }
 
     sd.end();
+    mounted = false;
     return true;
 }
 
 extern "C" bool sd_remount(void) {
-    return initialized && sd.card() && sd.volumeBegin();
+    mounted = initialized && sd.card() && sd.volumeBegin();
+    return mounted;
+}
+
+extern "C" bool sd_is_mounted(void) {
+    return mounted;
 }
 
 extern "C" bool sd_sync_device(void) {

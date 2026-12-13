@@ -21,7 +21,8 @@ typedef struct {
     uint16_t gc_card;
     uint8_t last_state;
     uint8_t gc_channel;
-    uint8_t pad[2];
+    uint8_t gc_maxchannels; /* zero in older records means the default of 8 */
+    uint8_t ini_dirty; /* pending INI fields; zero in older records */
     uint8_t gc_flags; // TODO: single bit options
     uint8_t sys_flags; // TODO: single bit options: whether gc or gc mode, etc
     uint8_t display_timeout; // display - auto off, in seconds, 0 - off
@@ -34,6 +35,7 @@ typedef struct {
     uint8_t gc_flags;
     uint8_t sys_flags;
     uint8_t gc_cardsize;
+    uint8_t gc_maxchannels;
 } serialized_settings_t;
 
 #define SETTINGS_UPDATE_FIELD(field) settings_update_part(&settings.field, sizeof(settings.field))
@@ -50,11 +52,17 @@ typedef struct {
 #define SETTINGS_SYS_FLAGS_SDGECKO         (1u << 6) /* SDGecko Mode instead of memory card */
 #define SETTINGS_SYS_FLAGS_USBGECKO        (1u << 7) /* USB Gecko Mode instead of memory card */
 #define SETTINGS_SYS_FLAGS_START_MODE      (SETTINGS_SYS_FLAGS_SDGECKO | SETTINGS_SYS_FLAGS_USBGECKO)
+#define SETTINGS_INI_DIRTY_FLIPPED          (1u << 3)
+#define SETTINGS_INI_DIRTY_CARDSIZE         (1u << 4)
+#define SETTINGS_INI_DIRTY_MAXCHANNELS      (1u << 5)
 
 _Static_assert(sizeof(settings_t) == 48, "unexpected padding in the settings structure");
 
 static settings_t settings;
-static serialized_settings_t serialized_settings;
+/* Track locally changed INI fields until a successful write. */
+static serialized_settings_t observed_settings;
+static uint8_t dirty_gc_flags, dirty_sys_flags;
+static bool dirty_cardsize, dirty_maxchannels;
 static const char settings_path[] = "/.flippermce/settings.ini";
 /* Existing records have zero in these bits, which selects the default. */
 static const uint8_t display_dim_delays[] = {20, 0, 10, 60};
@@ -90,6 +98,10 @@ static int parse_card_configuration(void *user, const char *section, const char 
             default:
                 break;
         }
+    } else if (MATCH("GC", "MaxChannels")) {
+        long max_channels = strtol(value, NULL, 10);
+        if (max_channels > 0)
+            _s->gc_maxchannels = (uint8_t)(max_channels > UINT8_MAX ? UINT8_MAX : max_channels);
     } else if (MATCH("General", "FlippedScreen")
         && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0))) {
         _s->sys_flags ^= SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY;
@@ -98,66 +110,47 @@ static int parse_card_configuration(void *user, const char *section, const char 
     return 1;
 }
 
-static void settings_deserialize(void) {
-    int fd;
+static serialized_settings_t settings_snapshot(void) {
+    serialized_settings_t result = {settings.gc_flags, settings.sys_flags,
+                                    settings.gc_cardsize, settings_get_gc_maxchannels()};
+    return result;
+}
 
-    fd = sd_open(settings_path, O_RDONLY);
-    if (fd >= 0) {
-
-        serialized_settings_t newSettings = {.gc_flags = settings.gc_flags,
-                                             .sys_flags = settings.sys_flags,
-                                             .gc_cardsize = settings.gc_cardsize};
-        serialized_settings = newSettings;
-        ini_parse_sd_file(fd, parse_card_configuration, &newSettings);
-        sd_close(fd);
-        if (memcmp(&newSettings, &serialized_settings, sizeof(serialized_settings))) {
-            printf("Updating settings from ini\n");
-            serialized_settings = newSettings;
-            settings.sys_flags       = newSettings.sys_flags;
-            settings.gc_flags       = newSettings.gc_flags;
-            settings.gc_cardsize    = newSettings.gc_cardsize;
-
-            settings_write_flash(&settings, sizeof(settings));
-        }
-    }
+static bool settings_dirty(void) {
+    return dirty_gc_flags || dirty_sys_flags || dirty_cardsize || dirty_maxchannels;
 }
 
 static void settings_serialize(void) {
-    int fd;
-    // Only serialize if required
-    if (serialized_settings.gc_cardsize == settings.gc_cardsize &&
-        serialized_settings.gc_flags == settings.gc_flags &&
-        ((serialized_settings.sys_flags ^ settings.sys_flags) & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) == 0) {
+    if (!sd_is_mounted() || !settings_dirty())
         return;
-    }
 
-    if (!sd_exists("/.flippermce/")) {
+    if (!sd_exists("/.flippermce/"))
         sd_mkdir("/.flippermce/");
-    }
-    fd = sd_open(settings_path, O_RDWR | O_CREAT | O_TRUNC);
-    if (fd >= 0) {
-        printf("Serializing Settings\n");
-        char line_buffer[256] = { 0x0 };
-        size_t written = (size_t)snprintf(line_buffer, 256, "[General]\n");
-        sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "FlippedScreen=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "[GC]\n");
-        sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "CardRestore=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_CARD_RESTORE) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "GameID=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_GAME_ID) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "Encoding=%s\n", ((settings.gc_flags & SETTINGS_GC_FLAGS_ENC) > 0) ? "JAP" : "WORLD");
-        sd_write(fd, line_buffer, written);
-        written = (size_t)snprintf(line_buffer, 256, "CardSize=%u\n", settings.gc_cardsize);
-        sd_write(fd, line_buffer, written);
+    int fd = sd_open(settings_path, O_RDWR | O_CREAT | O_TRUNC);
+    if (fd < 0)
+        return;
 
-        sd_close(fd);
+    char text[256];
+    int length = snprintf(text, sizeof(text),
+        "[General]\nFlippedScreen=%s\n[GC]\nCardRestore=%s\nGameID=%s\n"
+        "Encoding=%s\nCardSize=%u\nMaxChannels=%u\n",
+        settings_get_display_flipped() ? "ON" : "OFF",
+        settings_get_gc_card_restore() ? "ON" : "OFF",
+        settings_get_gc_game_id() ? "ON" : "OFF",
+        settings_get_gc_encoding() ? "JAP" : "WORLD",
+        settings.gc_cardsize, settings_get_gc_maxchannels());
+    bool ok = length > 0 && (size_t)length < sizeof(text) &&
+              sd_write(fd, text, (size_t)length) == length;
+    if (sd_close(fd) != 0)
+        ok = false;
+    if (ok) {
+        dirty_gc_flags = dirty_sys_flags = 0;
+        dirty_cardsize = dirty_maxchannels = false;
+        if (settings.ini_dirty) {
+            settings.ini_dirty = 0;
+            settings_write_flash(&settings.ini_dirty, sizeof(settings.ini_dirty));
+        }
     }
-    serialized_settings.sys_flags       = settings.sys_flags;
-    serialized_settings.gc_flags       = settings.gc_flags;
-    serialized_settings.gc_cardsize    = settings.gc_cardsize;
 }
 
 static void settings_reset(void) {
@@ -175,12 +168,37 @@ static void settings_reset(void) {
 
 void settings_load_sd(void) {
     sd_init(false);
-    if (sd_exists(settings_path)) {
-        printf("Reading settings from %s\n", settings_path);
-        settings_deserialize();
+    if (!sd_is_mounted())
+        return;
+
+    int fd = sd_open(settings_path, O_RDONLY);
+    if (fd >= 0) {
+        serialized_settings_t local = settings_snapshot();
+        serialized_settings_t incoming = local;
+        int result = ini_parse_sd_file(fd, parse_card_configuration, &incoming);
+        int close_result = sd_close(fd);
+        /* A malformed line (result > 0) only loses that line, as before */
+        if (result < 0 || close_result != 0)
+            return;
+        incoming.gc_flags = (incoming.gc_flags & ~dirty_gc_flags) | (local.gc_flags & dirty_gc_flags);
+        incoming.sys_flags = (incoming.sys_flags & ~dirty_sys_flags) | (local.sys_flags & dirty_sys_flags);
+        if (dirty_cardsize) incoming.gc_cardsize = local.gc_cardsize;
+        if (dirty_maxchannels) incoming.gc_maxchannels = local.gc_maxchannels;
+        if (memcmp(&incoming, &local, sizeof(local)) != 0) {
+            settings.gc_flags = incoming.gc_flags;
+            settings.sys_flags = incoming.sys_flags;
+            settings.gc_cardsize = incoming.gc_cardsize;
+            settings.gc_maxchannels = incoming.gc_maxchannels;
+            settings_write_flash(&settings, sizeof(settings));
+        }
+        observed_settings = settings_snapshot();
+    } else if (!sd_exists(settings_path)) {
+        /* Create a missing INI even if no field has changed yet. */
+        dirty_cardsize = true;
     } else {
-        settings_serialize();
+        return; /* Existing file could not be opened; leave pending changes intact. */
     }
+    settings_serialize();
 }
 
 void settings_init(void) {
@@ -200,6 +218,12 @@ void settings_init(void) {
         settings_reset();
     }
 
+    observed_settings = settings_snapshot();
+    dirty_gc_flags = settings.ini_dirty & (SETTINGS_GC_FLAGS_CARD_RESTORE |
+                     SETTINGS_GC_FLAGS_GAME_ID | SETTINGS_GC_FLAGS_ENC);
+    dirty_sys_flags = (settings.ini_dirty & SETTINGS_INI_DIRTY_FLIPPED) ? SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY : 0;
+    dirty_cardsize = (settings.ini_dirty & SETTINGS_INI_DIRTY_CARDSIZE) != 0;
+    dirty_maxchannels = (settings.ini_dirty & SETTINGS_INI_DIRTY_MAXCHANNELS) != 0;
     settings_load_sd();
 }
 
@@ -213,7 +237,24 @@ static void settings_write_flash(void *settings_ptr, uint32_t sz) {
 }
 
 static void settings_update_part(void *settings_ptr, uint32_t sz) {
-    settings_write_flash(settings_ptr, sz);
+    serialized_settings_t current = settings_snapshot();
+    dirty_gc_flags |= (current.gc_flags ^ observed_settings.gc_flags) &
+                      (SETTINGS_GC_FLAGS_CARD_RESTORE | SETTINGS_GC_FLAGS_GAME_ID | SETTINGS_GC_FLAGS_ENC);
+    dirty_sys_flags |= (current.sys_flags ^ observed_settings.sys_flags) & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY;
+    dirty_cardsize |= current.gc_cardsize != observed_settings.gc_cardsize;
+    dirty_maxchannels |= current.gc_maxchannels != observed_settings.gc_maxchannels;
+    observed_settings = current;
+    uint8_t markers = dirty_gc_flags |
+                      (dirty_sys_flags ? SETTINGS_INI_DIRTY_FLIPPED : 0) |
+                      (dirty_cardsize ? SETTINGS_INI_DIRTY_CARDSIZE : 0) |
+                      (dirty_maxchannels ? SETTINGS_INI_DIRTY_MAXCHANNELS : 0);
+    if (markers != settings.ini_dirty) {
+        settings.ini_dirty = markers;
+        /* Persist the changed value and its pending marker together. */
+        settings_write_flash(&settings, sizeof(settings));
+    } else {
+        settings_write_flash(settings_ptr, sz);
+    }
     settings_serialize();
 }
 
@@ -240,6 +281,10 @@ void settings_get_gc_last_card(uint8_t *state, int *card, int *chan, char* folde
         memset(folder_name, 0, sizeof(settings.gc_last_folder_name));
 }
 
+
+uint8_t settings_get_gc_maxchannels(void) {
+    return settings.gc_maxchannels ? settings.gc_maxchannels : 8;
+}
 
 uint8_t settings_get_gc_cardsize(void) {
     return settings.gc_cardsize;

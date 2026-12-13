@@ -1,5 +1,6 @@
 #include "card_config.h"
 #include "sd.h"
+#include "settings.h"
 #include "debug.h"
 
 #include <stdint.h>
@@ -72,9 +73,9 @@ static int parse_card_configuration(void *user, const char *section, const char 
                 break;
         }
     } else if (MATCH("Settings", "MaxChannels")) {
-        uint8_t max_channels = (uint8_t)atoi(value);
+        long max_channels = strtol(value, NULL, 10);
         if (max_channels > 0) {
-            ctx->max_channels = max_channels;
+            ctx->max_channels = (uint8_t)(max_channels > UINT8_MAX ? UINT8_MAX : max_channels);
         }
     }
     #undef MATCH
@@ -112,7 +113,7 @@ uint8_t card_config_get_gc_cardsize(const char* card_folder, const char* card_ba
 }
 
 uint8_t card_config_get_max_channels(const char* card_folder, const char* card_base) {
-    parse_card_config_t ctx = {.max_channels = 8};
+    parse_card_config_t ctx = {.max_channels = settings_get_gc_maxchannels()};
     card_config_read_ini(card_folder, card_base, &ctx);
     return ctx.max_channels;
 }

@@ -35,6 +35,7 @@ void sd_init(bool reinit);
 void sd_unmount(void);
 bool sd_unmount_checked(void);
 bool sd_remount(void);
+bool sd_is_mounted(void);
 bool sd_sync_device(void);
 uint32_t sd_sector_count(void);
 int sd_open(const char *path, int oflag);
