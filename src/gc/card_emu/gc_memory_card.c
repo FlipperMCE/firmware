@@ -45,13 +45,15 @@ static pio_t cmd_reader, dat_writer, clock_probe;
  * The INT line (active low) has two sources, see update_card_interrupt():
  * - MMCE: mce_interrupt_pending, raised when a block result is ready and
  *   cleared by the host's next command.
- * - Memory card: interrupt_pending, raised when an erase/write completes and
- *   cleared by Clear Status (0x89). Only drives INT
- *   while the host enabled it (0x81).
+ * - Memory card: a pulse when an erase/write completes, while the host
+ *   enabled it (0x81). The console latches the edge (EXIINT); Clear Status
+ *   (0x89) clears only the status register's error bits, not the line.
  * Erase/write complete after a delay: the card reads busy until then
  * (completion_scheduled, see schedule_completion()).
  */
-static bool interrupt_enabled, interrupt_pending, mce_interrupt_pending;
+static bool interrupt_enabled, card_int_pulse, mce_interrupt_pending;
+static uint32_t card_int_pulse_end;
+#define CARD_INT_PULSE_US 5u
 static bool completion_scheduled;
 static uint32_t completion_deadline;
 static uint8_t completion_result;
@@ -292,14 +294,23 @@ uint8_t __time_critical_func(gc_receive)(uint8_t *cmd) {
 }
 
 static void __time_critical_func(update_card_interrupt)(void) {
-    gpio_put(PIN_GC_INT, !(mce_interrupt_pending || (interrupt_enabled && interrupt_pending)));
+    gpio_put(PIN_GC_INT, !(mce_interrupt_pending || card_int_pulse));
 }
 
+/* Completes a scheduled erase/write and ends the interrupt pulse; called
+ * from the loops that wait for the host */
 static void __time_critical_func(service_completion)(void) {
     if (completion_scheduled && (int32_t)(time_us_32() - completion_deadline) >= 0) {
         completion_scheduled = false;
         card_state = (card_state & (uint8_t)~CARD_BUSY) | CARD_READY | completion_result;
-        interrupt_pending = true;
+        if (interrupt_enabled) {
+            card_int_pulse = true;
+            card_int_pulse_end = time_us_32() + CARD_INT_PULSE_US;
+            update_card_interrupt();
+        }
+    }
+    if (card_int_pulse && (int32_t)(time_us_32() - card_int_pulse_end) >= 0) {
+        card_int_pulse = false;
         update_card_interrupt();
     }
 }
@@ -327,14 +338,14 @@ static bool __time_critical_func(wait_for_deselect)(void) {
  * exclusive mode). Does not wait for a deselect: a switched-off console keeps
  * the select line low.
  *
- * A raised card interrupt holds the exit until the host clears it (0x89), so
- * the host still sees its erase/write complete. MMCE INT does not: it only
- * clears with the host's next command.
+ * A card interrupt pulse holds the exit until it has ended, so the host sees
+ * its erase/write complete. A pending MMCE INT does not: it only clears with
+ * the host's next command.
  */
 static bool __time_critical_func(exit_at_idle)(void) {
     if (completion_scheduled || mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
         return false;
-    if (interrupt_enabled && interrupt_pending)
+    if (card_int_pulse)
         return false;
 
     critical_section_enter_blocking(&exit_crit);
@@ -792,7 +803,7 @@ static void __time_critical_func(mc_main_loop)(void) {
     card_state = CARD_READY;
     unlock_stage = 0;
     interrupt_enabled = false;
-    interrupt_pending = false;
+    card_int_pulse = false;
     mce_interrupt_pending = false;
     completion_scheduled = false;
     block_buffer = NULL;
@@ -807,7 +818,7 @@ static void __time_critical_func(mc_main_loop)(void) {
             if (mc_exit_request == MC_EXIT_NOW
                 || (mc_exit_request != MC_EXIT_NONE && exit_at_idle()))
                 return;
-            tight_loop_contents();
+            service_completion();
         }
 
         update_card_interrupt();
@@ -860,8 +871,6 @@ static void __time_critical_func(mc_main_loop)(void) {
                 break;
             case GC_MC_CLEAR_CARD_STATE_CMD: // Clear card state
                 card_state &= CARD_UNLOCKED | CARD_BUSY | CARD_READY;
-                interrupt_pending = false;
-                update_card_interrupt();
                 break;
             case GC_MCE_CMD_IDENTIFIER:
                 mc_mce_cmd(sector_ready);
