@@ -31,9 +31,13 @@ If the card has a [card image](customization.md#general-card-images), it replace
 
 ## Loading a Card
 
-<img src="images/gui/card-loading.png" width="256" alt="Card loading screen with progress bar">
+| Loading | Back from a gecko mode | Remount failed |
+| --- | --- | --- |
+| <img src="images/gui/card-loading.png" width="256" alt="Card loading screen with progress bar"> | <img src="images/gui/mode-remount.png" width="256" alt="Card loading screen while the microSD is remounted"> | <img src="images/gui/mode-remount-error.png" width="256" alt="SD Error screen: SD remount failed"> |
 
 While a card is being loaded from or created on the microSD, the progress and transfer speed are shown. The main screen returns once the card is ready.
+
+When a gecko mode is left for memory card mode, this screen comes up at once with `Remounting SD` until FlipperMCE has the microSD back and the GameCube has seen the device removed for a second. If the microSD does not answer, **SD Error** shows `SD remount failed`, and FlipperMCE keeps retrying.
 
 ## MMCE Exclusive Mode
 
@@ -54,8 +58,8 @@ The buttons do nothing while the GameCube owns the microSD. The main screen retu
 | Idle | Reading and writing |
 | --- | --- |
 | <img src="images/gui/sdgecko-idle.png" width="256" alt="SDGecko Mode screen, idle"> | <img src="images/gui/sdgecko-active.png" width="256" alt="SDGecko Mode screen with activity indicators"> |
-| **Write errors** | **Switching** |
-| <img src="images/gui/sdgecko-errors.png" width="256" alt="SDGecko Mode screen with write errors"> | <img src="images/gui/mode-switch.png" width="256" alt="Switching mode screen"> |
+| **Write errors** | **Starting** |
+| <img src="images/gui/sdgecko-errors.png" width="256" alt="SDGecko Mode screen with write errors"> | <img src="images/gui/sdgecko-starting.png" width="256" alt="SDGecko Mode screen while the mode starts"> |
 
 In [SDGecko Mode](features.md#sdgecko-mode), the screen follows the layout of the main screen:
 
@@ -63,7 +67,9 @@ In [SDGecko Mode](features.md#sdgecko-mode), the screen follows the layout of th
 - **Read** and **Write:** the amount of data the GameCube read and wrote since the mode started. The dot in the top right of each lights up while data is transferred.
 - **Text line:** `SD Gecko Mode`, or the number of failed writes if there were any.
 
-Pressing both buttons together opens the menu. While FlipperMCE switches between memory card mode and a gecko mode, **Switching mode** is shown.
+Pressing both buttons together opens the menu.
+
+The screen comes up as soon as the mode is chosen, at boot too, with `Starting...` and no figures. Meanwhile the memory card saves and stops, and the GameCube sees the device removed for a second, so that it detects the new device. The figures and the menu follow once the mode runs. If the mode cannot use the microSD, the text line shows `SD card unusable` and FlipperMCE returns to memory card mode. The same holds for [USB Gecko Mode](#usb-gecko-mode).
 
 ## USB Gecko Mode
 

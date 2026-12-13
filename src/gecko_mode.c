@@ -142,7 +142,7 @@ void gecko_mode_boot(void) {
     }
     backend = backend_for(target);
     device_mode_set(target);
-    gui_mode_switching();
+    gui_mode_switching(target);
     backend->report_removed(); /* nothing has driven it since power-on */
     start_removal();
     if (!sd_unmount_checked()) {
@@ -166,7 +166,7 @@ bool gecko_mode_enter(device_mode_t mode) {
         return false;
     target = mode;
     backend = backend_for(mode);
-    gui_mode_switching();
+    gui_mode_switching(mode);
     state = ENTER_STOP_MC;
     return true;
 }
@@ -218,7 +218,7 @@ void gecko_mode_task(void) {
                 const bool other_gecko = leave_requested && leave_to != DEVICE_MODE_MC;
                 printf(leave_requested ? "%s: leaving\n" : "%s: exit command from the GameCube\n",
                        backend->name);
-                gui_mode_switching();
+                gui_mode_switching(other_gecko ? leave_to : DEVICE_MODE_MC);
                 backend->stop(); /* device reads as removed from here */
                 start_removal();
                 if (other_gecko) {
@@ -236,6 +236,8 @@ void gecko_mode_task(void) {
             if (gc_reclaim()) {
                 state = LEAVE_WAIT;
             } else if (time_us_64() - since >= REMOVAL_US) {
+                /* On the loading screen, also after a failed start */
+                gui_mode_switching(DEVICE_MODE_MC);
                 gui_mode_error("SD remount failed");
                 since = time_us_64();
             }

@@ -57,11 +57,14 @@ static lv_obj_t *g_progress_heading, *g_progress_track, *g_progress_bar, *g_prog
 
 static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu;
 static lv_obj_t *splash_version;
-static lv_obj_t *scr_mode_switch, *mode_switch_text;
+/* Gecko screen shown before its mode runs, and where mode errors go */
+static bool gecko_starting;
+static device_mode_t starting_mode;
+static lv_obj_t *mode_text;
 /* SD Gecko, USB Gecko and MMCE exclusive mode: header, two counters with
  * activity dots, a text line */
 typedef struct {
-    lv_obj_t *scr, *status, *left, *right, *left_dot, *right_dot, *text;
+    lv_obj_t *scr, *status, *left, *right, *left_dot, *right_dot, *text, *menu;
 } counter_screen_t;
 static counter_screen_t sdgecko_screen, usbgecko_screen, exclusive_screen;
 static lv_obj_t *main_capacity, *main_encoding;
@@ -78,7 +81,6 @@ static enum {
     UI_STATE_SWITCHING,
     UI_STATE_GAME_IMG,
     UI_STATE_SD_MODE,
-    UI_STATE_MODE_SWITCH, /* memory card <-> SDGecko / USB Gecko Mode */
     UI_STATE_SDGECKO,
     UI_STATE_USBGECKO,
     UI_STATE_USB_STORAGE,
@@ -318,13 +320,15 @@ static lv_obj_t *ui_label_create_at(lv_obj_t *parent, int x, int y, const char *
 }
 
 /* Screen to return to from the menu and the splash */
+static int gecko_state(device_mode_t mode) {
+    return device_mode_is_usbgecko(mode) ? UI_STATE_USBGECKO : UI_STATE_SDGECKO;
+}
+
 static int home_state(void) {
+    if (gecko_starting)
+        return gecko_state(starting_mode);
     const device_mode_t mode = device_mode_get();
-    if (!device_mode_is_gecko(mode))
-        return UI_STATE_MAIN;
-    if (!gecko_mode_running())
-        return UI_STATE_MODE_SWITCH;
-    return mode == DEVICE_MODE_SDGECKO ? UI_STATE_SDGECKO : UI_STATE_USBGECKO;
+    return device_mode_is_gecko(mode) ? gecko_state(mode) : UI_STATE_MAIN;
 }
 
 /* Game ID cards live in DL-DOL-<id>-<region>: show <id>-<region>. */
@@ -640,28 +644,11 @@ static void remove_splash_version(void) {
     }
 }
 
-static lv_obj_t *ui_heading(lv_obj_t *scr, const char *text) {
-    lv_obj_t *heading = ui_label_create_at(scr, 0, 0, text);
-    lv_obj_add_style(heading, &style_inv, 0);
-    lv_obj_set_size(heading, DISPLAY_WIDTH, 12);
-    lv_obj_set_style_pad_top(heading, 2, 0);
-    lv_obj_set_style_text_align(heading, LV_TEXT_ALIGN_CENTER, 0);
-    return heading;
-}
-
-static void create_mode_switch_screen(void) {
-    scr_mode_switch = ui_scr_create();
-    ui_heading(scr_mode_switch, "Switching mode");
-    mode_switch_text = ui_label_create_at(scr_mode_switch, 4, 24, "");
-    lv_obj_set_width(mode_switch_text, DISPLAY_WIDTH - 8);
-    lv_label_set_long_mode(mode_switch_text, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(mode_switch_text, LV_TEXT_ALIGN_CENTER, 0);
-}
-
-/* SD Gecko and USB Gecko screens: the menu button opens the menu */
+/* SD Gecko and USB Gecko screens: the menu button opens the menu once the
+ * mode runs */
 static void evt_scr_gecko(lv_event_t *event) {
     if (event->code == LV_EVENT_KEY) {
-        if (lv_indev_get_key(lv_indev_get_act()) == INPUT_KEY_MENU) {
+        if (lv_indev_get_key(lv_indev_get_act()) == INPUT_KEY_MENU && !gecko_starting) {
             lv_scr_load(scr_menu);
             gui_menu_reset();
             lv_event_stop_bubbling(event);
@@ -713,7 +700,7 @@ static void create_counter_screen(counter_screen_t *cs, const char *left, const 
     lv_label_set_long_mode(cs->text, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_width(cs->text, DISPLAY_WIDTH - 4);
     if (menu)
-        ui_label_create_at(cs->scr, 48, 54, "Menu");
+        cs->menu = ui_label_create_at(cs->scr, 48, 54, "Menu");
 }
 
 /* Counters change constantly while the GameCube reads; a few updates a
@@ -846,7 +833,6 @@ static void create_ui(void) {
     gui_menu_create(scr_menu);
     create_cardswitch_screen();
     create_splash();
-    create_mode_switch_screen();
     create_counter_screen(&sdgecko_screen, "Read", "Write", true);
     create_counter_screen(&usbgecko_screen, "To PC", "To GC", true);
     create_counter_screen(&exclusive_screen, "Read", "Write", false);
@@ -933,8 +919,30 @@ static void show(int state) {
         ui_state = state;
 }
 
+/* The loading screen shows either the bar or an error */
+static void progress_show_bar(void) {
+    lv_label_set_text_static(g_progress_heading, "Loading card");
+    lv_obj_clear_flag(g_progress_pct, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(g_progress_track, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_y(g_progress_text, 51);
+    lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_CLIP);
+}
+
+static void progress_show_error(const char *text) {
+    lv_label_set_text_static(g_progress_heading, "SD Error");
+    lv_obj_add_flag(g_progress_pct, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_progress_track, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_y(g_progress_text, 24);
+    lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(g_progress_text, text);
+}
+
 void gui_do_gc_card_switch(void) {
     gui_menu_set_mode(DEVICE_MODE_MC); /* also when back from a gecko mode */
+    gecko_starting = false;
+    progress_show_bar();
     card_loading = true;
     current_progress = 0;
     displayed_progress = -1;
@@ -956,18 +964,47 @@ void gui_activate_sd_mode(void) {
     ui_state = UI_STATE_SD_MODE;
 }
 
-void gui_mode_switching(void) {
-    lv_label_set_text(mode_switch_text, "Please wait");
+/* The target's own screen while the device reads as removed: a gecko
+ * screen without figures yet, or the loading screen before the card loads */
+void gui_mode_switching(device_mode_t target) {
+    if (device_mode_is_gecko(target)) {
+        counter_screen_t *cs = device_mode_is_usbgecko(target) ? &usbgecko_screen : &sdgecko_screen;
+        lv_label_set_text_static(cs->status, "");
+        lv_label_set_text_static(cs->left, "-");
+        lv_label_set_text_static(cs->right, "-");
+        ui_set_visible(cs->left_dot, false);
+        ui_set_visible(cs->right_dot, false);
+        lv_label_set_text_static(cs->text, "Starting...");
+        ui_set_visible(cs->menu, false);
+        mode_text = cs->text;
+        starting_mode = target;
+        gecko_starting = true;
+        show(gecko_state(target));
+    } else {
+        gecko_starting = false;
+        progress_show_bar();
+        current_progress = 0;
+        displayed_progress = 0;
+        lv_obj_set_width(g_progress_bar, 0);
+        lv_label_set_text_static(g_progress_pct, "0%");
+        lv_label_set_text_static(g_progress_text, "Remounting SD");
+        mode_text = NULL;
+        show(UI_STATE_SWITCHING);
+    }
     oled_update_last_action_time();
-    show(UI_STATE_MODE_SWITCH);
 }
 
+/* On the screen gui_mode_switching() put up */
 void gui_mode_error(const char *text) {
-    lv_label_set_text(mode_switch_text, text);
+    if (mode_text)
+        lv_label_set_text(mode_text, text);
+    else
+        progress_show_error(text);
     oled_update_last_action_time();
 }
 
 void gui_mode_refused(void) {
+    gecko_starting = false;
     gui_menu_set_mode(DEVICE_MODE_MC);
     gui_request_refresh();
     show(UI_STATE_MAIN);
@@ -977,6 +1014,9 @@ void gui_mode_activate(void) {
     const device_mode_t mode = device_mode_get();
     input_flush();
     gui_menu_set_mode(mode);
+    gecko_starting = false;
+    ui_set_visible(sdgecko_screen.menu, true);
+    ui_set_visible(usbgecko_screen.menu, true);
     if (device_mode_is_usbgecko(mode))
         update_usbgecko_screen(true);
     else
@@ -1000,25 +1040,14 @@ void gui_usb_storage_denied(void) {
 }
 
 void gui_usb_storage_error(void) {
-    lv_label_set_text_static(g_progress_heading, "SD Error");
-    lv_obj_add_flag(g_progress_pct, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(g_progress_track, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_y(g_progress_text, 24);
-    lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_WRAP);
-    lv_label_set_text_static(g_progress_text, "SD remount failed");
+    progress_show_error("SD remount failed");
     ui_state = UI_STATE_USB_ERROR;
 }
 
 void gui_usb_storage_leave(void) {
     input_wait_button_release();
     gui_menu_set_usb_status("");
-    lv_label_set_text_static(g_progress_heading, "Loading card");
-    lv_obj_clear_flag(g_progress_pct, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(g_progress_track, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(g_progress_bar, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_y(g_progress_text, 51);
-    lv_label_set_long_mode(g_progress_text, LV_LABEL_LONG_CLIP);
+    progress_show_bar();
     gui_request_refresh();
     ui_state = UI_STATE_SWITCHING;
 }
@@ -1047,9 +1076,6 @@ static void gui_update_state() {
                 break;
             case UI_STATE_SD_MODE:
                 ui_goto_screen(exclusive_screen.scr);
-                break;
-            case UI_STATE_MODE_SWITCH:
-                ui_goto_screen(scr_mode_switch);
                 break;
             case UI_STATE_SDGECKO:
                 ui_goto_screen(sdgecko_screen.scr);
@@ -1147,14 +1173,14 @@ void gui_task(void) {
     } else if (UI_STATE_SWITCHING == ui_state) {
         update_bar();
         oled_update_last_action_time();
+    } else if (gecko_starting && (UI_STATE_SDGECKO == ui_state || UI_STATE_USBGECKO == ui_state)) {
+        oled_update_last_action_time();
     } else if (UI_STATE_SDGECKO == ui_state) {
         update_sdgecko_screen(false);
     } else if (UI_STATE_USBGECKO == ui_state) {
         update_usbgecko_screen(false);
     } else if (UI_STATE_SD_MODE == ui_state) {
         update_exclusive_screen(false);
-    } else if (UI_STATE_MODE_SWITCH == ui_state) {
-        oled_update_last_action_time();
     }
 
     gui_tick();

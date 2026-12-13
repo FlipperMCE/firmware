@@ -141,10 +141,10 @@ int main(int argc, char **argv) {
     step(600);
     shot("exclusive-errors");
 
-    /* Switching to SDGecko Mode */
-    gui_mode_switching();
+    /* Switching to SDGecko Mode: its screen shows while the device reads as removed */
+    gui_mode_switching(DEVICE_MODE_SDGECKO);
     step(100);
-    shot("mode-switch");
+    shot("sdgecko-starting");
 
     sim.mode = DEVICE_MODE_SDGECKO;
     gui_mode_activate();
@@ -173,5 +173,13 @@ int main(int argc, char **argv) {
     sim.gecko_to_gc = 1024u * 1024u * 3u + 300u * 1024u;
     step(300);
     shot("usbgecko-active");
+
+    /* Back to memory card mode: the loading screen waits for the remount */
+    gui_mode_switching(DEVICE_MODE_MC);
+    step(100);
+    shot("mode-remount");
+    gui_mode_error("SD remount failed");
+    step(100);
+    shot("mode-remount-error");
     return 0;
 }

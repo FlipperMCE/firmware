@@ -6,6 +6,7 @@
 
 - Added a global `MaxChannels` setting for memory cards (1-255, 8 by default), with per-card overrides. A card on a channel above a lowered limit moves to the highest allowed one.
 - MMCE exclusive mode now shows the size of the microSD and the amount of data read and written, like SDGecko Mode.
+- Switching to a gecko mode shows that mode's screen right away (`Starting...`), and leaving it shows the card loading screen (`Remounting SD`), instead of a separate "Switching mode" screen.
 - Added SDGecko Mode: FlipperMCE emulates an SD Gecko with the whole microSD, at up to 27 MHz. It is switched in place from the menu, over USB or by the GameCube, and remembered across restarts.
 - Added USB Gecko Mode: FlipperMCE emulates a USB Gecko and carries its data over a second USB serial port, for console output and DOL uploads. Output sent while no terminal is open is kept in the PSRAM (up to 8 MB). It is switched like SDGecko Mode.
 - Added an optional FTDI-style device for USB Gecko Mode (build option `FLIPPERMCE_USBGECKO_FTDI`), with USB IDs supplied by the user in `.flippermce/USBGeckoFTDI.ini`. The menu offers it only when that file is present.
