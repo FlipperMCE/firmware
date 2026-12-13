@@ -46,13 +46,12 @@ static pio_t cmd_reader, dat_writer, clock_probe;
  * - MMCE: mce_interrupt_pending, raised when a block result is ready and
  *   cleared by the host's next command.
  * - Memory card: interrupt_pending, raised when an erase/write completes and
- *   cleared by Clear Status (0x89) or the next erase/write. Only drives INT
+ *   cleared by Clear Status (0x89). Only drives INT
  *   while the host enabled it (0x81).
  * Erase/write complete after a delay: the card reads busy until then
  * (completion_scheduled, see schedule_completion()).
  */
 static bool interrupt_enabled, interrupt_pending, mce_interrupt_pending;
-static uint32_t interrupt_since; /* when interrupt_pending was raised */
 static bool completion_scheduled;
 static uint32_t completion_deadline;
 static uint8_t completion_result;
@@ -301,17 +300,11 @@ static void __time_critical_func(service_completion)(void) {
         completion_scheduled = false;
         card_state = (card_state & (uint8_t)~CARD_BUSY) | CARD_READY | completion_result;
         interrupt_pending = true;
-        interrupt_since = time_us_32();
         update_card_interrupt();
     }
 }
 
 static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t delay_us) {
-    /* A new erase or write releases the interrupt line, so its completion is
-     * a new edge even if FlipperMCE missed the host's last clear status
-     * (0x89, sent right after the status read) */
-    interrupt_pending = false;
-    update_card_interrupt();
     card_state = (card_state & (uint8_t)~CARD_READY) | CARD_BUSY;
     completion_result = result;
     completion_deadline = time_us_32() + delay_us;
@@ -328,24 +321,20 @@ static bool __time_critical_func(wait_for_deselect)(void) {
     return true;
 }
 
-/* How long a raised card interrupt holds a card switch: by then the host has
- * handled it (read the status), so the completed erase/write does not fail */
-#define CARD_IRQ_SEEN_US 20000u
-
 /*
  * Called between commands while an exit is requested: claims it unless work
  * is in flight (an erase/write still busy, an MMCE request or block transfer,
  * exclusive mode). Does not wait for a deselect: a switched-off console keeps
  * the select line low.
  *
- * Pending interrupts do not hold the exit for long: MMCE INT would only clear
- * with the host's next command, and the card INT stays up if FlipperMCE
- * missed the host's clear status (0x89).
+ * A raised card interrupt holds the exit until the host clears it (0x89), so
+ * the host still sees its erase/write complete. MMCE INT does not: it only
+ * clears with the host's next command.
  */
 static bool __time_critical_func(exit_at_idle)(void) {
     if (completion_scheduled || mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle())
         return false;
-    if (interrupt_enabled && interrupt_pending && time_us_32() - interrupt_since < CARD_IRQ_SEEN_US)
+    if (interrupt_enabled && interrupt_pending)
         return false;
 
     critical_section_enter_blocking(&exit_crit);

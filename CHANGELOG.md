@@ -24,8 +24,7 @@
 - Fixed `set mode mass` from SDGecko or USB Gecko Mode answering "Busy: card operation in progress": it now says to switch to memory card mode first. A mode switch refused while the console uses the card says so.
 - Fixed `.flippermce/USBGeckoFTDI.ini` being ignored when its keys had no `[FTDI]` section line.
 - Fixed games booted from MMCE starting while FlipperMCE still reloaded its memory card: leaving exclusive mode now completes only once the card is back, which libogc2 (Swiss) already waits for.
-- Fixed commands sent right after a deselect being lost or garbled: libogc2 and the Nintendo SDK select again within 25-150 ns, e.g. Clear Status right after Read Status, while FlipperMCE restarted its receiver on every deselect. The receiver now only samples while the card is selected and needs no restart.
-- Fixed formatting and saving from homebrew built with current libogc2 (I/O error): every erase or write now ends with a new card interrupt, even when FlipperMCE missed the console's last clear status command. Card switches by game ID after such writes no longer stay pending ("busy").
+- Fixed commands sent right after a deselect being lost or garbled: libogc2 and the Nintendo SDK select again within 25-150 ns, e.g. Clear Status right after Read Status, while FlipperMCE restarted its receiver on every deselect. A lost Clear Status made formatting and saving from current libogc2 homebrew fail (I/O error) and kept card switches by game ID pending ("busy"). The receiver now only samples while the card is selected and needs no restart.
 
 - Fixed lost MMCE block reads when a new read replaced an abandoned one, which could stall games in Swiss's in-game MMCE patch.
 - Fixed MMCE block reads by loaders that read the sector right after the read command, such as older gekkoboot builds: the data arrived one byte late and booting from MMCE failed.
