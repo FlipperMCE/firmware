@@ -71,6 +71,26 @@ bit_wait:
     irq set 6
 .wrap                                 ; wrap for next byte
 
+; Card interrupt. Core 1 raises it by putting a timeout count into the TX
+; FIFO. Once SEL is high (no transaction running), INT goes low until the
+; next select or until the count ran out (2 cycles per count, 3 ms), as on
+; a real card: the console latches the edge (EXIINT). Fills the last 7
+; instruction slots of the PIO block.
+.program int_driver
+.wrap_target
+release:
+    set pins, 1                       ; INT released
+public idle:
+    out x, 32                         ; autopull: wait for a raise
+    wait 1 gpio PIN_GC_SEL            ; not inside a transaction
+    set pins, 0                       ; INT low
+low:
+    jmp pin count                     ; SEL high: keep it low
+    jmp release                       ; next select
+count:
+    jmp x-- low
+.wrap                                 ; timeout
+
 % c-sdk {
 
 static inline void cmd_reader_program_init(PIO pio, uint sm, uint offset) {
@@ -125,6 +145,20 @@ static inline void clock_probe_program_init(PIO pio, uint sm, uint offset) {
     sm_config_set_in_shift(&c, true, true, 1);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
     sm_config_set_jmp_pin(&c, PIN_GC_CLK);
+
+    pio_sm_init(pio, sm, offset, &c);
+}
+
+
+static inline void int_driver_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = int_driver_program_get_default_config(offset);
+
+    sm_config_set_set_pins(&c, PIN_GC_INT, 1);
+    sm_config_set_jmp_pin(&c, PIN_GC_SEL);
+    sm_config_set_out_shift(&c, true, true, 32);
+    pio_sm_set_pins_with_mask(pio, sm, 1u << PIN_GC_INT, 1u << PIN_GC_INT);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_INT, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_SEL, 1, false);
 
     pio_sm_init(pio, sm, offset, &c);
 }
