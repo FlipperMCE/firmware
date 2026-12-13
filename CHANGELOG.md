@@ -16,6 +16,7 @@
 
 ### Fixes
 
+- Fixed FlipperMCE freezing when opening the display contrast setting: the display ran out of memory for the page.
 - Fixed USB Gecko Mode not being detected by current libogc2 programs while data from the computer was waiting, and `usb_flush()` stopping early.
 - Fixed switching straight between SDGecko Mode and USB Gecko Mode, which showed "Busy".
 - Fixed FlipperMCE freezing when switching into or out of USB Storage or USB Gecko Mode: the USB stack now restarts from scratch for the new device, like sd2psXtd.
