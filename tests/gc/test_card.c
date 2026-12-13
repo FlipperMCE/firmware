@@ -26,6 +26,9 @@ volatile uint8_t mmceman_cmd, mmceman_mode;
 static const uint32_t card_size = 8u * 1024 * 1024;
 static uint initial_rx_level, rx_level, aborts, clear_count, psram_callbacks;
 static uint dirty_count, available_count, psram_writes;
+/* int_driver: a raise waits in its TX FIFO until the host selects the card */
+static bool int_fifo;
+static uint int_raises;
 static uint32_t dirty_segments[16], available_segments[16], write_addresses[16];
 static uint8_t write_prefix[16];
 static void (*on_spin)(void);
@@ -96,7 +99,6 @@ static bool dma_channel_get_irq0_status(uint channel) { return channels[channel]
 static void dma_channel_acknowledge_irq0(uint channel) { channels[channel].irq = false; }
 
 static void dma_channel_abort(uint channel) {
-    assert(!pio_enabled);
     channels[channel].busy = false;
     channels[channel].irq = true;
     aborts++;
@@ -159,11 +161,28 @@ static void pio_enable_sm_mask_in_sync(PIO pio, uint32_t mask) {
 }
 
 static void pio_sm_clear_fifos(PIO pio, uint sm) {
-    assert(!pio_enabled);
-    if (sm == cmd_reader.sm)
+    if (sm == cmd_reader.sm) {
+        assert(!pio_enabled);
         rx_level = 0;
+    }
+    if (sm == int_driver.sm)
+        int_fifo = false;
     pio->rxf[sm] = pio->txf[sm] = 0;
     clear_count++;
+}
+
+static bool pio_sm_is_tx_fifo_empty(PIO pio, uint sm) {
+    assert(pio == pio0);
+    return sm != int_driver.sm || !int_fifo;
+}
+
+static void pio_sm_put(PIO pio, uint sm, uint32_t data) {
+    assert(pio == pio0);
+    if (sm == int_driver.sm) {
+        assert(!int_fifo && data == int_timeout_count);
+        int_fifo = true;
+        int_raises++;
+    }
 }
 
 static void pio_interrupt_clear(PIO pio, uint irq) {
@@ -254,59 +273,99 @@ static void test_address_bounds(void) {
     assert(psram_writes == 1 && write_addresses[0] == GC_PAGE_SIZE - 64 && write_prefix[0] == 0x11);
 }
 
+/* The RX DMA copies the payload's last bytes still in the FIFO */
 static void finish_rx_tail(void) {
-    assert(!pio_enabled && irq_masked && rx_level == 1);
+    const uint32_t left = channels[EXI_WRITE].hw.transfer_count;
+    assert(pio_enabled && left && left <= rx_level);
     channels[EXI_WRITE].hw.transfer_count = 0;
     channels[EXI_WRITE].busy = false;
-    rx_level = 0;
+    rx_level -= left;
 }
 
+/* SEL rising edge. The mock cannot see the IRQ drain the FIFO with plain
+ * reads, so a finished handler's transaction leaves no bytes. */
 static void deselect(void) {
     assert(!irq_masked && pio_enabled);
     pins[PIN_GC_SEL] = true;
-    rx_level = initial_rx_level;
+    rx_level = rx_done ? 0 : initial_rx_level;
     on_spin = finish_rx_tail;
-    card_deselected(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE);
+    card_deselected();
     on_spin = finish_psram_irq;
 }
 
+/* What begin_transaction() leaves for the next command */
+static void select_again(void) {
+    reset = 0;
+    rx_ended = rx_left = 0;
+    rx_done = false;
+    pins[PIN_GC_SEL] = false;
+}
+
 static void test_deselect(void) {
+    /* A short payload: the DMA stops, the state machines keep running */
     pio_enabled = true;
+    select_again();
     dma_channel_set_trans_count(EXI_WRITE, 128, false);
     assert(gc_mc_start_dma(EXI_WRITE));
     channels[EXI_WRITE].hw.transfer_count = 10;
     initial_rx_level = 2;
     on_spin = deselect;
     assert(!gc_mc_wait_dma(EXI_WRITE));
-    assert(reset && pio_enabled && clear_count == 2 && aborts == 1 && !channels[EXI_WRITE].irq);
-    rx_level = 1;
+    assert(reset && pio_enabled && aborts == 1 && !channels[EXI_WRITE].irq);
+    assert(rx_ended == 2 && rx_left == 2);
+
+    /* The handler still reads the bytes of its transaction, but no more */
     pio0->rxf[cmd_reader.sm] = 0x83;
     uint8_t cmd = 0;
-    assert(gc_receive(&cmd) == RECEIVE_RESET && rx_level == 1 && cmd == 0);
+    assert(gc_receive(&cmd) == RECEIVE_OK && cmd == 0x83 && rx_left == 1 && rx_ended == 1);
+    assert(gc_receive(&cmd) == RECEIVE_OK && rx_left == 0 && rx_ended == 0);
+    rx_level = 1; /* the next command's first byte */
+    cmd = 0;
+    assert(gc_receive(&cmd) == RECEIVE_RESET && cmd == 0 && rx_level == 1);
     assert(!gc_mc_start_dma(EXI_WRITE));
 
-    reset = 0;
-    pins[PIN_GC_SEL] = false;
+    /* A pending deselect IRQ counts as deselected */
+    select_again();
     sel_irq = GPIO_IRQ_EDGE_RISE;
     assert(!gc_mc_start_dma(EXI_WRITE));
     sel_irq = 0;
     assert(gc_receive(&cmd) == RECEIVE_OK && rx_level == 0 && cmd == 0x83);
+
+    /* The payload's last byte is still in the FIFO: the DMA finishes it */
     assert(gc_mc_start_dma(EXI_WRITE));
     channels[EXI_WRITE].hw.transfer_count = 1;
     initial_rx_level = 1;
     on_spin = deselect;
     assert(gc_mc_wait_dma(EXI_WRITE));
-    assert(reset && aborts == 1 && clear_count == 4);
+    assert(reset && aborts == 1 && rx_level == 0 && rx_ended == 0);
 
-    reset = 0;
-    pins[PIN_GC_SEL] = false;
+    /* Block read: the wait DMA and the TX DMA stop */
+    select_again();
     dma_channel_set_trans_count(EXI_WAIT, 512, false);
     dma_channel_set_trans_count(EXI_READ, 512, false);
     assert(start_exi_dma((1u << EXI_WAIT) | (1u << EXI_READ)));
     initial_rx_level = 0;
     on_spin = deselect;
     assert(!gc_mc_wait_dma(EXI_WAIT) && !gc_mc_wait_dma(EXI_READ));
-    assert(aborts == 3 && clear_count == 6);
+    assert(aborts == 3 && pio_enabled);
+
+    /* Deselected again before the handler caught up: the newer bytes are not its */
+    select_again();
+    initial_rx_level = 2;
+    deselect();
+    assert(rx_left == 2);
+    initial_rx_level = 3;
+    deselect();
+    assert(rx_ended == 3 && rx_left == 2);
+
+    /* Overrun: the IRQ drops everything, also what the handler had left
+     * (the mock FIFO cannot be drained, so it is empty here) */
+    assert(reset && rx_left == 2);
+    pio0->fdebug = 1u << (PIO_FDEBUG_RXSTALL_LSB + cmd_reader.sm);
+    initial_rx_level = 0;
+    deselect();
+    assert(rx_ended == 0 && rx_left == 0);
+    pio0->fdebug = 0;
 }
 
 static void finish_write_payload(void) {
@@ -321,52 +380,55 @@ static void test_write_command(void) {
     dirty_count = available_count = psram_writes = 0;
     card_state = CARD_READY | CARD_UNLOCKED;
     interrupt_enabled = true;
-    update_card_interrupt();
+    int_fifo = false;
+    int_raises = 0;
     initial_rx_level = 0;
-    reset = 0;
-    pins[PIN_GC_SEL] = false;
+    select_again();
     rx_level = 4;
     pio0->rxf[cmd_reader.sm] = 0;
     on_spin = deselect;
     gc_mc_write();
-    assert(reset && !psram_writes && !interrupt_pending && pins[PIN_GC_INT]);
+    assert(reset && !psram_writes && !int_raises);
 
-    reset = 0;
-    pins[PIN_GC_SEL] = false;
+    select_again();
     rx_level = 4;
     on_spin = finish_write_payload;
     /* Complete PSRAM DMA after the full EXI transaction deselects. */
     mc_exit_request = MC_EXIT_NONE;
     gc_mc_write();
     assert(reset && psram_writes == 1 && write_prefix[0] == 0x5a);
-    assert(interrupt_pending && !pins[PIN_GC_INT] && (card_state & CARD_READY));
+    assert(int_raises == 1 && (card_state & CARD_READY));
 }
 
 static void test_card_completion(void) {
     card_state = CARD_READY | CARD_UNLOCKED;
     interrupt_enabled = true;
-    interrupt_pending = false;
+    int_fifo = false;
+    int_raises = 0;
     now = UINT32_MAX - 990;
-    update_card_interrupt();
     schedule_completion(CARD_ERASE_ERROR, 1000);
-    assert(card_state == (CARD_BUSY | CARD_UNLOCKED) && pins[PIN_GC_INT]);
+    assert(card_state == (CARD_BUSY | CARD_UNLOCKED) && !int_raises);
     now += 999;
     service_completion();
-    assert(completion_scheduled && pins[PIN_GC_INT]);
+    assert(completion_scheduled && !int_raises);
     now++;
     service_completion();
-    assert(!completion_scheduled && !pins[PIN_GC_INT]);
+    assert(!completion_scheduled && int_raises == 1);
     assert(card_state == (CARD_READY | CARD_UNLOCKED | CARD_ERASE_ERROR));
 
+    /* A raise still waiting for the select covers the next completion */
+    card_state = CARD_READY | CARD_UNLOCKED;
+    schedule_completion(CARD_WRITE_DONE, 0);
+    assert(int_raises == 1 && card_state == (CARD_READY | CARD_UNLOCKED | CARD_WRITE_DONE));
+
+    /* Only while the host enabled the interrupt (0x81) */
+    int_fifo = false;
     interrupt_enabled = false;
-    update_card_interrupt();
-    assert(interrupt_pending && pins[PIN_GC_INT]);
+    schedule_completion(CARD_WRITE_DONE, 0);
+    assert(int_raises == 1 && !int_fifo);
     interrupt_enabled = true;
-    update_card_interrupt();
-    assert(!pins[PIN_GC_INT]);
-    interrupt_pending = false;
-    update_card_interrupt();
-    assert(pins[PIN_GC_INT]);
+    schedule_completion(CARD_WRITE_DONE, 0);
+    assert(int_raises == 2 && int_fifo);
 }
 
 static void test_idle_exit(void) {
@@ -378,9 +440,8 @@ static void test_idle_exit(void) {
     completion_scheduled = true;
     assert(!exit_at_idle());
     completion_scheduled = false;
-    interrupt_enabled = interrupt_pending = true;
-    assert(!exit_at_idle());
-    interrupt_pending = false;
+    /* A raised INT does not hold the exit: int_driver pulls it at the deselect */
+    interrupt_enabled = int_fifo = true;
     /* The host has seen a pending MMCE INT already: it must not hold the exit back. */
     mce_interrupt_pending = true;
 
@@ -519,8 +580,10 @@ static void test_block_writes(void) {
     console_raw = true;
     fail_write_sector = 71;
     on_spin = gc_mmceman_block_task;
+    /* A new request replaces one the host gave up on, both ways */
     assert(gc_mmceman_block_request_write_sector(70, 3));
-    assert(!gc_mmceman_block_request_read_sector(8, 1));
+    assert(gc_mmceman_block_request_read_sector(8, 1) && !gc_mmceman_block_write_buffer());
+    assert(gc_mmceman_block_request_write_sector(70, 3) && gc_mmceman_block_write_buffer());
     gc_mmceman_block_write_buffer()[0] = 70;
     assert(gc_mmceman_block_write_data() && !gc_mmceman_block_idle());
     gc_mmceman_block_write_buffer()[0] = 71;
@@ -552,20 +615,24 @@ static void deselect_readonly(void) {
 static void test_readonly_cancels_blocks(void) {
     assert(console_raw && !gc_mmceman_block_idle());
     pio_enabled = true;
-    reset = 0;
-    pins[PIN_GC_SEL] = false;
+    select_again();
     initial_rx_level = 0;
     rx_level = 1;
     pio0->rxf[cmd_reader.sm] = 0;
+    int_fifo = false;
     on_spin = deselect_readonly;
     mc_block_set_accessmode();
-    assert(!console_raw && mce_interrupt_pending && gc_mmceman_block_idle());
+    assert(!console_raw && mce_interrupt_pending && int_fifo && gc_mmceman_block_idle());
     assert(!gc_mmceman_block_write_buffer() && sector_writes == 2);
 }
 
 int main(void) {
     dat_writer.sm = 1;
     clock_probe.sm = 2;
+    int_driver.sm = 3;
+    static iobank0_mock_t iobank0;
+    iobank0_hw = &iobank0;
+    int_timeout_count = 187500;
     DMA_WAIT_CHAN = EXI_WAIT;
     DMA_WRITE_CHAN = EXI_WRITE;
     DMA_BLOCK_READ_CHAN = EXI_READ;
