@@ -2,8 +2,6 @@
 add_library(gc_card INTERFACE)
 target_sources(gc_card INTERFACE
     card_emu/gc_memory_card.c
-    card_emu/gc_mc_bus.c
-    card_emu/gc_mc_mmce.c
     card_emu/gc_mc_data_interface.c
     card_emu/gc_unlock.c
     mmceman/gc_mmceman.c

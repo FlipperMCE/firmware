@@ -2,8 +2,6 @@
 #include <string.h>
 
 #include "rp2040_mock.h"
-#include "../../src/gc/card_emu/gc_mc_bus.c"
-#include "../../src/gc/card_emu/gc_mc_mmce.c"
 #include "../../src/gc/card_emu/gc_memory_card.c"
 #include "../../src/gc/card_emu/gc_mc_data_interface.c"
 #include "../../src/gc/mmceman/gc_mmceman_block_commands.c"
@@ -291,7 +289,7 @@ static void finish_rx_tail(void) {
 static void deselect(void) {
     assert(!irq_masked && pio_enabled);
     pins[PIN_GC_SEL] = true;
-    rx_level = gc_mc_rx_done ? 0 : initial_rx_level;
+    rx_level = rx_done ? 0 : initial_rx_level;
     on_spin = finish_rx_tail;
     card_deselected();
     on_spin = finish_psram_irq;
@@ -300,8 +298,8 @@ static void deselect(void) {
 /* What begin_transaction() leaves for the next command */
 static void select_again(void) {
     reset = 0;
-    gc_mc_rx_ended = gc_mc_rx_left = 0;
-    gc_mc_rx_done = false;
+    rx_ended = rx_left = 0;
+    rx_done = false;
     pins[PIN_GC_SEL] = false;
 }
 
@@ -316,13 +314,13 @@ static void test_deselect(void) {
     on_spin = deselect;
     assert(!gc_mc_wait_dma(EXI_WRITE));
     assert(reset && pio_enabled && aborts == 1 && !channels[EXI_WRITE].irq);
-    assert(gc_mc_rx_ended == 2 && gc_mc_rx_left == 2);
+    assert(rx_ended == 2 && rx_left == 2);
 
     /* The handler still reads the bytes of its transaction, but no more */
     pio0->rxf[cmd_reader.sm] = 0x83;
     uint8_t cmd = 0;
-    assert(gc_receive(&cmd) == RECEIVE_OK && cmd == 0x83 && gc_mc_rx_left == 1 && gc_mc_rx_ended == 1);
-    assert(gc_receive(&cmd) == RECEIVE_OK && gc_mc_rx_left == 0 && gc_mc_rx_ended == 0);
+    assert(gc_receive(&cmd) == RECEIVE_OK && cmd == 0x83 && rx_left == 1 && rx_ended == 1);
+    assert(gc_receive(&cmd) == RECEIVE_OK && rx_left == 0 && rx_ended == 0);
     rx_level = 1; /* the next command's first byte */
     cmd = 0;
     assert(gc_receive(&cmd) == RECEIVE_RESET && cmd == 0 && rx_level == 1);
@@ -341,13 +339,13 @@ static void test_deselect(void) {
     initial_rx_level = 1;
     on_spin = deselect;
     assert(gc_mc_wait_dma(EXI_WRITE));
-    assert(reset && aborts == 1 && rx_level == 0 && gc_mc_rx_ended == 0);
+    assert(reset && aborts == 1 && rx_level == 0 && rx_ended == 0);
 
     /* Block read: the wait DMA and the TX DMA stop */
     select_again();
     dma_channel_set_trans_count(EXI_WAIT, 512, false);
     dma_channel_set_trans_count(EXI_READ, 512, false);
-    assert(gc_mc_start_dma_mask((1u << EXI_WAIT) | (1u << EXI_READ)));
+    assert(start_exi_dma((1u << EXI_WAIT) | (1u << EXI_READ)));
     initial_rx_level = 0;
     on_spin = deselect;
     assert(!gc_mc_wait_dma(EXI_WAIT) && !gc_mc_wait_dma(EXI_READ));
@@ -357,18 +355,18 @@ static void test_deselect(void) {
     select_again();
     initial_rx_level = 2;
     deselect();
-    assert(gc_mc_rx_left == 2);
+    assert(rx_left == 2);
     initial_rx_level = 3;
     deselect();
-    assert(gc_mc_rx_ended == 3 && gc_mc_rx_left == 2);
+    assert(rx_ended == 3 && rx_left == 2);
 
     /* Overrun: the IRQ drops everything, also what the handler had left
      * (the mock FIFO cannot be drained, so it is empty here) */
-    assert(reset && gc_mc_rx_left == 2);
+    assert(reset && rx_left == 2);
     pio0->fdebug = 1u << (PIO_FDEBUG_RXSTALL_LSB + cmd_reader.sm);
     initial_rx_level = 0;
     deselect();
-    assert(gc_mc_rx_ended == 0 && gc_mc_rx_left == 0);
+    assert(rx_ended == 0 && rx_left == 0);
     pio0->fdebug = 0;
 }
 
