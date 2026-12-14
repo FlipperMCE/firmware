@@ -58,6 +58,9 @@
 - Game ID cards are shown without the `DL-DOL-` prefix of their folder, e.g. `GALE-USA`.
 - OLED frames are sent with DMA (build option `FLIPPERMCE_OLED_DMA`).
 - Reorganized the documentation and added screenshots rendered from the GUI code.
+- Leaving memory card mode unplugs the card from the console between two commands, then stops the card emulation, like taking the card out. The console sees "no card" during a gecko mode or USB Storage, as before.
+- Device modes are chosen in the settings and run from one loop in `main.c`, like sd2psXtd. The USB Gecko port, the GUI screens and the build are split into smaller units. The memory card keeps its structure from 1.1.3.
+- During long replies (card reads, unlock, MMCE sector reads, game name) the command receiver is parked, and the card interrupt is a fixed 10 µs pulse from its state machine.
 
 ## 1.1.3 - 2026-01-14
 
