@@ -40,6 +40,7 @@
 - Fixed the memory card not being detected by games after booting from MMCE: a card switch no longer waits for a pending MMCE interrupt.
 - Fixed card switches during play (manually or by game ID) with a game booted from MMCE: a switch now waits for the MMCE read in progress, no longer stops FlipperMCE for half a second, and the card comes back without an interrupt that the MMCE driver could take for its next sector. The console cannot reach MMCE while the card is switched (it does not select a slot reported empty); Swiss's in-game MMCE patch waits for it.
 - Fixed MMCE sector reads returning wrong data when a memory card command came between a sector's ready interrupt and its read, as from a game whose card library holds the bus while Swiss's in-game MMCE patch reads (The Legend of Zelda: Four Swords Adventures). The card unlock also no longer starts over after MMCE requests or the ID probe.
+- Fixed Swiss hanging right after starting a game from MMCE: bytes the console clocked that FlipperMCE did not read (such as the rest of the game name) overran its command receiver, which then received Swiss's next request shifted by a few bits and dropped it.
 - Fixed release builds stopping at startup after a reset without power loss (e.g. after flashing), until the device was unplugged: the PSRAM was still in QPI mode.
 - Fixed games missing from the GameDB: their name is decoded from the loader and shown as transmitted.
 - Fixed a missing game name after setting a game ID.

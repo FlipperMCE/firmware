@@ -296,10 +296,19 @@ static void __time_critical_func(card_deselected)(void) {
     /* Overrun: nobody read the bytes clocked (replies), and cmd_reader holds
      * one more until there is room. Drop it all, as for a finished handler. */
     const uint32_t rx_stall = 1u << (PIO_FDEBUG_RXSTALL_LSB + cmd_reader.sm);
-    if (rx_done || (pio0->fdebug & rx_stall)) {
-        pio0->fdebug = rx_stall;
+    bool stalled = pio0->fdebug & rx_stall;
+    if (rx_done || stalled) {
         while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
             (void)pio0->rxf[cmd_reader.sm];
+        /* The stalled reader missed clock edges: it keeps part of a byte,
+         * which would shift the next command (8B came in as 11 or 01, and
+         * the host waited forever for that request's INT). Drop it unless
+         * the next transaction started already: its bits are in there then. */
+        if (stalled && gpio_get(PIN_GC_SEL))
+            pio_sm_exec(pio0, cmd_reader.sm, pio_encode_mov(pio_isr, pio_null));
+        /* Only now: a reader still stalled sets the flag again, and the next
+         * deselect would drop the bytes of a handler still reading them */
+        pio0->fdebug = rx_stall;
         rx_ended = 0;
         rx_left = 0;
     } else {
@@ -631,12 +640,15 @@ static void __time_critical_func(mc_set_game_id)(void) {
 }
 
 static uint8_t name[65] = { 0x00 };
+/* Takes all 64 bytes: libogc2 sends them all, and bytes left unread after
+ * the terminator overrun cmd_reader (see card_deselected()) */
 static void __time_critical_func(mc_set_game_name)(void) {
+    uint8_t byte;
+    bool ended = false;
     for (int i = 0; i < 64; i++) {
-        gc_receiveOrNextCmd(&name[i]);
-        if (name[i] == 0x00) {
-            break;
-        }
+        gc_receiveOrNextCmd(&byte);
+        ended |= byte == 0x00;
+        name[i] = ended ? 0x00 : byte;
     }
     name[64] = 0x00;
     log(LOG_INFO, "Set Game Name: %s\n", name);
