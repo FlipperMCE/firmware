@@ -78,7 +78,8 @@ static uint8_t _;
  * and gc_memory_card_exit()). Core 1 only stops at a command boundary: Core 0
  * requests MC_EXIT_IDLE, Core 1 claims it as MC_EXIT_NOW in exit_at_idle()
  * once nothing is in flight, under exit_crit so that Core 0 cannot withdraw
- * the request at the same time. Every bus access checks for MC_EXIT_NOW.
+ * the request at the same time. That happens only between commands
+ * (wait_for_command()), so the bus accesses of a command never see it.
  */
 static bool memcard_running;
 static volatile enum { MC_EXIT_NONE, MC_EXIT_NOW, MC_EXIT_IDLE } mc_exit_request;
@@ -112,7 +113,7 @@ static uint32_t __time_critical_func(exi_sm_mask)(void) {
  */
 static bool __time_critical_func(start_exi_dma)(uint32_t channels) {
     uint32_t irq_state = save_and_disable_interrupts();
-    bool selected = !reset && mc_exit_request != MC_EXIT_NOW && !gpio_get(PIN_GC_SEL)
+    bool selected = !reset && !gpio_get(PIN_GC_SEL)
         && !(gpio_get_irq_event_mask(PIN_GC_SEL) & GPIO_IRQ_EDGE_RISE);
     if (selected)
         dma_start_channel_mask(channels);
@@ -125,17 +126,9 @@ bool __time_critical_func(gc_mc_start_dma)(uint channel) {
 }
 
 bool __time_critical_func(gc_mc_wait_dma)(uint channel) {
-    while (dma_channel_is_busy(channel)) {
-        if (mc_exit_request == MC_EXIT_NOW) {
-            uint32_t irq_state = save_and_disable_interrupts();
-            pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
-            dma_channel_abort(channel);
-            dma_channel_acknowledge_irq0(channel);
-            restore_interrupts(irq_state);
-            return false;
-        }
+    /* The deselect stops the channel (card_deselected()) */
+    while (dma_channel_is_busy(channel))
         tight_loop_contents();
-    }
     return dma_channel_hw_addr(channel)->transfer_count == 0;
 }
 
@@ -209,13 +202,13 @@ static void __time_critical_func(init_pio)(void) {
     clock_probe_program_init(pio0, clock_probe.sm, clock_probe.offset);
     int_driver_program_init(pio0, int_driver.sm, int_driver.offset);
     int_timeout_count = clock_get_hz(clk_sys) / 1000000u * INT_TIMEOUT_US / 2u;
+    /* INT is int_driver's until gc_memory_card_stop(), released meanwhile */
+    pio_gpio_init(pio0, PIN_GC_INT);
+    gpio_set_drive_strength(PIN_GC_INT, GPIO_DRIVE_STRENGTH_12MA);
+    pio_sm_set_enabled(pio0, int_driver.sm, true);
 
-    gpio_init(PIN_GC_INT);
     gpio_init(PIN_MC_CONNECTED);
-    gpio_set_dir(PIN_GC_INT, GPIO_OUT);
     gpio_set_dir(PIN_MC_CONNECTED, GPIO_OUT);
-
-    gpio_put(PIN_GC_INT, 1);
     gpio_put(PIN_MC_CONNECTED, 0);
 
     dma_wait_chan = dma_claim_unused_channel(true);
@@ -354,7 +347,7 @@ static inline __attribute__((always_inline)) void begin_transaction(void) {
 
 uint8_t __time_critical_func(gc_receive)(uint8_t *cmd) {
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
-        if (reset || mc_exit_request == MC_EXIT_NOW)
+        if (reset)
             return RECEIVE_RESET;
     }
     return receive_byte(cmd);
@@ -386,14 +379,11 @@ static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t d
     service_completion();
 }
 
-static bool __time_critical_func(wait_for_deselect)(void) {
+/* The handler reads no more of this transaction: waits for its end */
+static void __time_critical_func(wait_for_deselect)(void) {
     rx_done = true;
-    while (!reset) {
-        if (mc_exit_request == MC_EXIT_NOW)
-            return false;
+    while (!reset)
         tight_loop_contents();
-    }
-    return true;
 }
 
 /*
@@ -462,23 +452,9 @@ static void __time_critical_func(card_presence)(void) {
         plug_card();
 }
 
-uint8_t __time_critical_func(gc_receiveFirst)(uint8_t *cmd) {
-    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
-        service_completion();
-        card_presence();
-        if (mc_exit_request == MC_EXIT_NOW)
-            return RECEIVE_EXIT;
-        if (reset)
-            return RECEIVE_RESET;
-        if (mc_exit_request != MC_EXIT_NONE && exit_at_idle())
-            return RECEIVE_EXIT;
-    }
-    return receive_byte(cmd);
-}
-
 void __time_critical_func(gc_mc_respond)(uint8_t ch) {
     while (pio_sm_is_tx_fifo_full(pio0, dat_writer.sm)) {
-        if (reset || mc_exit_request == MC_EXIT_NOW)
+        if (reset)
             return;
     }
     uint32_t irq_state = save_and_disable_interrupts();
@@ -589,8 +565,9 @@ static void __time_critical_func(gc_mc_write)(void) {
 
     offset_u32 = (offset[3] << 17) | (offset[2] << 9) | ((offset[1] & 3u) << 7) | (offset[0] & 0x7F);
 
-    if (!gc_mc_start_dma(dma_write_chan) || !gc_mc_wait_dma(dma_write_chan) || !wait_for_deselect())
+    if (!gc_mc_start_dma(dma_write_chan) || !gc_mc_wait_dma(dma_write_chan))
         return;
+    wait_for_deselect();
 
     bool written = gc_mc_data_interface_write_mc(offset_u32, data, sizeof(data));
     schedule_completion(written ? CARD_WRITE_DONE : CARD_PROGRAM_ERROR,
@@ -605,8 +582,7 @@ static void __time_critical_func(mc_erase_sector)(void) {
     gc_receiveOrNextCmd(&page[1]);
     gc_receiveOrNextCmd(&page[0]);
 
-    if (!wait_for_deselect())
-        return;
+    wait_for_deselect();
 
     uint32_t addr = (page[1] << 17) | (page[0] << 9);
     bool erased = gc_mc_data_interface_erase(addr);
@@ -668,10 +644,9 @@ static void __time_critical_func(mc_get_game_name)(void) {
 }
 
 static void __time_critical_func(notify_mce)(void) {
-    if (wait_for_deselect()) {
-        mce_interrupt_pending = true;
-        raise_interrupt();
-    }
+    wait_for_deselect();
+    mce_interrupt_pending = true;
+    raise_interrupt();
 }
 
 static bool __time_critical_func(mc_block_receive_range)(uint32_t *sector, uint16_t *count) {
@@ -732,7 +707,7 @@ static bool __time_critical_func(mc_block_queue)(void) {
         mc_block_dma_setup();
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
            || ((pio0->irq & (1u << 6)) && pio_sm_get_rx_fifo_level(pio0, cmd_reader.sm) < 2)) {
-        if (reset || mc_exit_request == MC_EXIT_NOW)
+        if (reset)
             return false;
     }
     block_dma_ready = false;
@@ -778,8 +753,9 @@ static void __time_critical_func(mc_block_write)(void) {
         return;
 
     dma_channel_configure(dma_write_chan, &dma_write_config, buffer, &pio0->rxf[cmd_reader.sm], GC_PAGE_SIZE, false);
-    if (!gc_mc_start_dma(dma_write_chan) || !gc_mc_wait_dma(dma_write_chan) || !wait_for_deselect())
+    if (!gc_mc_start_dma(dma_write_chan) || !gc_mc_wait_dma(dma_write_chan))
         return;
+    wait_for_deselect();
 
     if (gc_mmceman_block_write_data())
         notify_mce();
@@ -787,8 +763,9 @@ static void __time_critical_func(mc_block_write)(void) {
 
 static void __time_critical_func(mc_block_set_accessmode)(void) {
     uint8_t mode;
-    if (gc_receive(&mode) != RECEIVE_OK || !wait_for_deselect())
+    if (gc_receive(&mode) != RECEIVE_OK)
         return;
+    wait_for_deselect();
     /* Refused while a card loads: Core 0 has the microSD for it */
     if (!card_present)
         return;
@@ -866,95 +843,94 @@ static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
 }
 
 
-/* Next byte of a transaction while the card loads. False when deselected, on
- * exit, or once the card and the MMCE block layer are ready (mc_main_loop
- * takes over). */
-static bool __time_critical_func(pre_loop_receive)(uint8_t *cmd) {
-    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
-        if (reset || mc_exit_request == MC_EXIT_NOW || (gc_cardman_is_idle() && gc_mmceman_block_idle()))
-            return false;
-    }
-    return receive_byte(cmd) == RECEIVE_OK;
-}
-
 /*
- * Runs at boot while the memory card image is still loading: answers only
- * the device ID (memory card probe and MMCE Get Device ID), so a loader finds
- * the MMCE device before the memory card itself is available.
+ * While the card is off the bus: at power-on while the image loads (booting,
+ * presence high, so that a loader finds the MMCE device early), or for a
+ * select that started before presence dropped on a card switch. Answers the
+ * device ID and, after booting, MMCE.
  */
-static void __time_critical_func(mc_pre_loop)(void) {
-    uint8_t cmd = 0;
-
-    if (!wait_for_deselect())
-        return;
-
-    begin_transaction();
-
-    if (!pre_loop_receive(&cmd))
-        return;
-
-    switch (cmd) {
-        case GC_MC_PROBE_CMD:
-            gc_mc_respond(0x00); // <-- MCP ID
-            mc_get_dev_id();
-            break;
-        case GC_MCE_CMD_IDENTIFIER:
-            if (!pre_loop_receive(&cmd))
-                return;
-            if (cmd == MCE_GET_DEV_ID)
-                mc_get_dev_id();
-            break;
-        default:
-            break;
-    }
-}
-
-
-/* Without a card, for a select that started before presence dropped: MMCE,
- * and the device ID as while booting (mc_pre_loop()) */
-static void __time_critical_func(mc_no_card_cmd)(uint8_t cmd, bool sector_ready) {
+static void __time_critical_func(mc_no_card_cmd)(uint8_t cmd, bool sector_ready, bool booting) {
     switch (cmd) {
         case GC_MC_PROBE_CMD:
             gc_mc_respond(0x00); // <-- MCP ID
             mc_get_dev_id();
             break;
         case GC_MC_GET_CARD_STATE_CMD:
+            if (booting)
+                break;
             /* Not busy: the Swiss MMCE patch waits for a busy card's INT */
             gc_mc_respond(0x00);
             gc_mc_respond(0x00);
             break;
         case GC_MCE_CMD_IDENTIFIER:
-            mc_mce_cmd(sector_ready);
+            if (!booting) {
+                mc_mce_cmd(sector_ready);
+            } else if (gc_receive(&cmd) == RECEIVE_OK && cmd == MCE_GET_DEV_ID) {
+                mc_get_dev_id();
+            }
             break;
         default:
             break;
     }
 }
 
-/* Starts without the card: card_presence() plugs it once it has loaded */
-static void __time_critical_func(mc_main_loop)(void) {
+static void start_exi(bool present);
+static void stop_exi(void);
+
+/*
+ * Work that waits for a command boundary, while the host leaves the card
+ * alone: erase/write completion, the card switch, the end of booting and the
+ * exit. True once the exit is taken.
+ */
+static bool __time_critical_func(between_commands)(bool *booting) {
+    service_completion();
+    if (*booting) {
+        if (!gc_cardman_is_idle() || !gc_mmceman_block_idle())
+            return false;
+        /* Loaded: off the bus for a moment, then the card is plugged
+         * (card_presence()), which the console sees as an insertion */
+        stop_exi();
+        sleep_ms(10);
+        start_exi(false);
+        *booting = false;
+    }
+    card_presence();
+    return mc_exit_request != MC_EXIT_NONE && exit_at_idle();
+}
+
+/*
+ * The next command's first byte: waits for the end of the last transaction
+ * (the host may keep the card selected, e.g. switched off mid-transaction),
+ * drops what its handler left unread, then waits for the select. RECEIVE_EXIT
+ * once Core 0's exit is taken, RECEIVE_RESET for a transaction without bytes.
+ */
+static uint8_t __time_critical_func(wait_for_command)(uint8_t *cmd, bool *booting) {
+    rx_done = true;
+    while (!reset) {
+        if (between_commands(booting))
+            return RECEIVE_EXIT;
+    }
+    begin_transaction();
+    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
+        if (between_commands(booting))
+            return RECEIVE_EXIT;
+        if (reset)
+            return RECEIVE_RESET;
+    }
+    return receive_byte(cmd);
+}
+
+/* Until Core 0's exit is taken. Starts without the card: card_presence()
+ * plugs it once it has loaded. */
+static void __time_critical_func(mc_main_loop)(bool booting) {
     mce_interrupt_pending = false;
     completion_scheduled = false;
     block_buffer = NULL;
     block_dma_ready = false;
     uint8_t cmd;
-    uint8_t res;
 
-    while (mc_exit_request != MC_EXIT_NOW) {
-        /* Between commands: also take a pending exit while the console keeps
-         * the card selected (switched off during a transaction) */
-        rx_done = true;
-        while (!reset) {
-            if (mc_exit_request == MC_EXIT_NOW
-                || (mc_exit_request != MC_EXIT_NONE && exit_at_idle()))
-                return;
-            service_completion();
-            card_presence();
-        }
-
-        begin_transaction();
-
-        res = gc_receiveFirst(&cmd);
+    for (;;) {
+        const uint8_t res = wait_for_command(&cmd, &booting);
         if (res == RECEIVE_EXIT)
             return;
         if (res == RECEIVE_RESET)
@@ -970,7 +946,7 @@ static void __time_critical_func(mc_main_loop)(void) {
         }
         service_completion();
         if (!card_present) {
-            mc_no_card_cmd(cmd, sector_ready);
+            mc_no_card_cmd(cmd, sector_ready, booting);
             continue;
         }
         /* An unlock is a series of reads: any other memory card command
@@ -983,7 +959,6 @@ static void __time_critical_func(mc_main_loop)(void) {
             block_dma_ready = false;
         switch (cmd) {
             case GC_MC_PROBE_CMD:
-                //gc_mc_respond(0xFF); // <-- this is second byte of the response already
                 mc_probe();
                 break;
             case GC_MC_READ_CMD:
@@ -991,23 +966,21 @@ static void __time_critical_func(mc_main_loop)(void) {
                 break;
             case GC_MC_INTERRUPT_ENABLE_CMD: {
                 uint8_t enable;
-                if (gc_receive(&enable) == RECEIVE_OK) {
+                if (gc_receive(&enable) == RECEIVE_OK)
                     interrupt_enabled = (enable & 1u) != 0;
-                }
                 break;
             }
-            case GC_MC_GET_CARD_STATE_CMD: // Get card state
-                // GC is already transferring second byte - we need to respond with 3rd byte
+            case GC_MC_GET_CARD_STATE_CMD:
+                /* The host clocks the second byte already: answer from the third */
                 gc_mc_respond(card_state);
                 gc_mc_respond(card_state);
                 break;
-            case GC_MC_VENDOR_ID_CMD: // Vendor ID, wii only
-                //gc_mc_respond(0xFF); // <-- this is second byte of the response already
+            case GC_MC_VENDOR_ID_CMD: /* Wii only */
                 gc_receiveOrNextCmd(&_);
                 gc_mc_respond(0x01); // out byte 3
                 gc_mc_respond(0x01); // out byte 4
                 break;
-            case GC_MC_CLEAR_CARD_STATE_CMD: // Clear card state
+            case GC_MC_CLEAR_CARD_STATE_CMD:
                 card_state &= CARD_UNLOCKED | CARD_BUSY | CARD_READY;
                 break;
             case GC_MCE_CMD_IDENTIFIER:
@@ -1025,33 +998,27 @@ static void __time_critical_func(mc_main_loop)(void) {
                 DPRINTF("ERASE CARD ");
                 break;
             default:
-                //DPRINTF("Unknown command: %02x ", cmd);
                 break;
         }
     }
 }
-/* INT back to Core 1 (SIO), released */
-static void __time_critical_func(int_to_sio)(void) {
-    pio_sm_set_enabled(pio0, int_driver.sm, false);
-    gpio_put(PIN_GC_INT, 1);
-    gpio_set_dir(PIN_GC_INT, GPIO_OUT);
-    gpio_set_function(PIN_GC_INT, GPIO_FUNC_SIO);
-}
 
-/* int_driver takes INT, released, with no raise pending */
-static void __time_critical_func(int_to_pio)(void) {
+/*
+ * INT belongs to int_driver from gc_memory_card_main() until
+ * gc_memory_card_stop(). This releases it and drops a raise that is still
+ * waiting for the host.
+ */
+static void __time_critical_func(int_release)(void) {
     pio_sm_set_enabled(pio0, int_driver.sm, false);
     pio_sm_clear_fifos(pio0, int_driver.sm);
     pio_sm_restart(pio0, int_driver.sm);
     pio_sm_exec(pio0, int_driver.sm, pio_encode_jmp(int_driver.offset + int_driver_offset_idle));
     pio_sm_set_pins_with_mask(pio0, int_driver.sm, 1u << PIN_GC_INT, 1u << PIN_GC_INT);
-    pio_sm_set_consecutive_pindirs(pio0, int_driver.sm, PIN_GC_INT, 1, true);
-    pio_gpio_init(pio0, PIN_GC_INT);
     pio_sm_set_enabled(pio0, int_driver.sm, true);
 }
 
 static void __time_critical_func(start_exi)(bool present) {
-    int_to_pio();
+    int_release();
     gpio_acknowledge_irq(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE);
     pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, true);
     reset_pio();
@@ -1064,11 +1031,11 @@ static void __time_critical_func(stop_exi)(void) {
     stop_pio();
     pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, false);
     gpio_put(PIN_MC_CONNECTED, 0);
-    int_to_sio();
+    int_release();
 }
 
 static void __no_inline_not_in_flash_func(mc_main)(void) {
-    bool initial_boot = true;
+    bool booting = true; /* power-on: the image is still loading */
     while (1) {
         while (!mc_enter_request)
             tight_loop_contents();
@@ -1077,22 +1044,11 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
         while (mc_enter_request)
             tight_loop_contents();
 
-        if (initial_boot) {
-            start_exi(true);
-            while (mc_exit_request != MC_EXIT_NOW
-                   && (!gc_cardman_is_idle() || !gc_mmceman_block_idle()))
-                mc_pre_loop();
-            stop_exi();
-            initial_boot = false;
-            sleep_ms(10);
-        }
-
         /* MMCE right away, the card once it has loaded */
         card_present = false;
-        if (mc_exit_request != MC_EXIT_NOW) {
-            start_exi(false);
-            mc_main_loop();
-        }
+        start_exi(booting);
+        mc_main_loop(booting);
+        booting = false;
 
         stop_exi();
         psram_wait_for_dma();
@@ -1106,9 +1062,6 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
 void gc_memory_card_main(void) {
     multicore_lockout_victim_init();
     init_pio();
-    gpio_set_dir(PIN_GC_INT, true);
-    gpio_put(PIN_GC_INT, 1);
-    gpio_set_drive_strength(PIN_GC_INT, GPIO_DRIVE_STRENGTH_12MA);
 
     gc_us_startup = time_us_64();
     log(LOG_TRACE, "Secondary core!\n");
@@ -1183,7 +1136,11 @@ void gc_memory_card_stop(void) {
     pio_sm_unclaim(pio0, cmd_reader.sm);
     pio_sm_unclaim(pio0, dat_writer.sm);
     pio_sm_unclaim(pio0, clock_probe.sm);
-    int_to_sio();
+    /* INT back to SIO, released */
+    pio_sm_set_enabled(pio0, int_driver.sm, false);
+    gpio_init(PIN_GC_INT);
+    gpio_put(PIN_GC_INT, 1);
+    gpio_set_dir(PIN_GC_INT, GPIO_OUT);
     pio_remove_program(pio0, &int_driver_program, int_driver.offset);
     pio_sm_unclaim(pio0, int_driver.sm);
 
@@ -1195,7 +1152,6 @@ void gc_memory_card_stop(void) {
     }
 
     gpio_put(PIN_MC_CONNECTED, 0);
-    gpio_put(PIN_GC_INT, 1);
 }
 
 /*

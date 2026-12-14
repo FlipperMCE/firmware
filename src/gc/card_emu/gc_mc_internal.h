@@ -74,7 +74,6 @@ static inline bool gc_mc_is_unlock_start(uint32_t offset) {
 }
 
 extern uint8_t gc_receive(uint8_t *cmd);
-extern uint8_t gc_receiveFirst(uint8_t *cmd);
 extern void __time_critical_func(gc_mc_respond)(uint8_t ch);
 
 #define gc_receiveOrNextCmd(cmd)          \

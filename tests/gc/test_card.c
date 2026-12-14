@@ -474,14 +474,21 @@ static void test_idle_exit(void) {
     mc_exit_request = MC_EXIT_NONE;
 }
 
-static void test_exit_aborts_dma(void) {
-    const unsigned before = aborts;
-    pio_enabled = true;
-    channels[EXI_WRITE].busy = true;
-    channels[EXI_WRITE].hw.transfer_count = 1;
-    mc_exit_request = MC_EXIT_NOW;
-    assert(!gc_mc_wait_dma(EXI_WRITE));
-    assert(aborts == before + 1 && !channels[EXI_WRITE].busy && !channels[EXI_WRITE].irq);
+/* Between commands, also while the host keeps the card selected (switched
+ * off mid-transaction): the exit is taken there and only there */
+static void test_exit_between_commands(void) {
+    bool booting = false;
+    uint8_t cmd = 0;
+    completion_scheduled = false;
+    card_present = card_wanted = true;
+    pio_enabled = select_irq_enabled = true;
+    pins[PIN_GC_SEL] = false;
+    reset = 0;
+    rx_level = 0;
+    on_spin = NULL;
+    mc_exit_request = MC_EXIT_IDLE;
+    assert(wait_for_command(&cmd, &booting) == RECEIVE_EXIT);
+    assert(mc_exit_request == MC_EXIT_NOW && !pio_enabled && !select_irq_enabled);
     mc_exit_request = MC_EXIT_NONE;
 }
 
@@ -740,7 +747,7 @@ int main(void) {
     test_write_command();
     test_card_completion();
     test_idle_exit();
-    test_exit_aborts_dma();
+    test_exit_between_commands();
     test_exit_handshake();
     test_switch_admission();
     test_card_switch();
