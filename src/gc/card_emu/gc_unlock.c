@@ -181,7 +181,7 @@ void __time_critical_func(mc_unlock_start)(uint32_t address) {
     gc_mc_data_interface_wait_for_byte(20);
     extract_flash_id(card_flash_id, (uint8_t *)page->data, swap64(*(uint64_t *)&page->data[12]));
 
-    if (!gc_mc_wait_dma(DMA_WAIT_CHAN) || reset)
+    if (!gc_mc_wait_dma(dma_wait_chan) || reset)
         return;
     while (gc_receive(&_) != RECEIVE_RESET)
         initial_length_u32++;
@@ -207,7 +207,7 @@ static void __time_critical_func(unlock_send_flash_id)(void) {
         reply[i] ^= card_cipher;
     }
 
-    if (!gc_mc_wait_dma(DMA_WAIT_CHAN) || reset)
+    if (!gc_mc_wait_dma(dma_wait_chan) || reset)
         return;
 
     for (int i = 0; i < 5; i++) {

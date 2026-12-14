@@ -84,13 +84,14 @@ void psram_write_dma(uint32_t addr, void *buf, size_t size, void (*cb)(void)) {
     (void)addr; (void)buf; (void)size; (void)cb;
 }
 
-bool gc_memory_card_exit(void) {
+/* worker_running: the card is on the bus */
+bool gc_memory_card_unplug(void) {
     assert(worker_running);
     worker_running = false;
     return true;
 }
 
-void gc_memory_card_enter(void) {
+void gc_memory_card_plug(void) {
     assert(!worker_running && mounted);
     worker_running = true;
 }
@@ -285,7 +286,14 @@ static void test_normal_switch(void) {
     assert_old_image();
     assert(gc_cardman_fd == -1 && closes == 1 && image_reopens == 2);
 
+    /* Closed, then off the bus for a while before the next card opens */
     closed = image_available = true;
+    now += 500001;
+    gc_mmceman_task();
+    assert(!worker_running && card_switches == 0 && image_reopens == 3 && closes == 2);
+    now += 499999;
+    gc_mmceman_task();
+    assert(!worker_running && card_switches == 0);
     try_switch();
     assert(card_switches == 1 && image_reopens == 3 && closes == 2);
 }

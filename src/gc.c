@@ -99,10 +99,9 @@ void gc_task(void) {
     gc_mmceman_task();
     gc_cardman_task();
 
-    if (gc_cardman_is_idle()) {
+    /* Not while a card switch has the card closed */
+    if (gc_cardman_is_idle() && gc_cardman_is_accessible())
         gc_mc_data_interface_task();
-        gc_mmceman_block_task();
-    } else if (gc_cardman_is_sd_mode()) {
-        gc_mmceman_block_task();
-    }
+    /* Also during a card switch: it waits for MMCE requests to finish */
+    gc_mmceman_block_task();
 }

@@ -9,9 +9,9 @@
 #include <stdbool.h>
 
 
-extern uint DMA_WAIT_CHAN;
-extern uint DMA_WRITE_CHAN;
-extern uint DMA_BLOCK_READ_CHAN;
+extern uint dma_wait_chan;
+extern uint dma_write_chan;
+extern uint dma_block_read_chan;
 
 bool gc_mc_start_dma(uint channel);
 bool gc_mc_wait_dma(uint channel);

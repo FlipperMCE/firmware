@@ -43,6 +43,8 @@ volatile uint16_t mmceman_cnum;
 char mmceman_gameid[251] = {0x00};
 char mmceman_game_name[MMCEMAN_GAME_NAME_SIZE] = {0x00};
 static uint64_t mmceman_switching_timeout = 0;
+static uint64_t card_unplugged_until; /* card switch: closed, opens then */
+static bool card_unplugging; /* card switch: waiting for the card to leave the bus */
 
 static bool select_game(const char *requested_id, uint16_t channel) {
     const char *game_id;
@@ -165,25 +167,35 @@ void gc_mmceman_task(void) {
         mmceman_cmd = 0;
     }
 
-    if (gc_cardman_needs_update()
-        && gc_cardman_is_idle()
-        && (mmceman_switching_timeout < time_us_64())
-        && !input_is_any_down()
-        && gc_memory_card_exit()) {
+    /* The card leaves the bus while the next one loads. gc_task() keeps
+     * serving MMCE block requests until it has. */
+    if (card_unplugged_until) {
+        if (time_us_64() >= card_unplugged_until) {
+            card_unplugged_until = 0;
+            gui_request_refresh();
+            gc_open_card();
+            gc_memory_card_plug();
+        }
+    } else if (card_unplugging
+        || (gc_cardman_needs_update()
+            && gc_cardman_is_idle()
+            && (mmceman_switching_timeout < time_us_64())
+            && !input_is_any_down())) {
+        card_unplugging = !gc_memory_card_unplug();
+        if (card_unplugging)
+            return;
 
         log(LOG_INFO, "%s Switching card now\n", __func__);
 
         if (!gc_cardman_close()) {
             log(LOG_ERROR, "%s: could not persist the current card\n", __func__);
             mmceman_switching_timeout = time_us_64() + 500000;
-            gc_memory_card_enter();
+            gc_memory_card_plug();
             return;
         }
 
-        sleep_ms(500);
-        gui_request_refresh();
-        gc_open_card();
-        gc_memory_card_enter();
+        /* Long enough for the game to see the card removed */
+        card_unplugged_until = time_us_64() + 500000;
     }
 }
 

@@ -60,6 +60,9 @@ static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled) {
 bool gc_cardman_is_sd_mode(void) { return console_raw; }
 bool gc_cardman_is_accessible(void) { return !console_raw; }
 bool gc_cardman_needs_update(void) { return false; }
+static bool cardman_idle = true;
+int unlock_stage; /* gc_unlock.c */
+bool gc_cardman_is_idle(void) { return cardman_idle; }
 
 bool sd_read_sector_timeout(uint32_t sector, uint8_t *buf, uint32_t timeout_ms) {
     assert(timeout_ms > 0 && !irq_masked);
@@ -432,6 +435,7 @@ static void test_card_completion(void) {
 }
 
 static void test_idle_exit(void) {
+    card_present = card_wanted = true;
     pio_enabled = select_irq_enabled = true;
     mc_exit_request = MC_EXIT_IDLE;
     pins[PIN_GC_SEL] = true;
@@ -463,6 +467,10 @@ static void test_idle_exit(void) {
     mc_exit_request = MC_EXIT_NONE;
     assert(!exit_at_idle() && pio_enabled && select_irq_enabled);
     mc_exit_request = MC_EXIT_IDLE;
+    /* Not during a card switch */
+    card_present = false;
+    assert(!exit_at_idle());
+    card_present = true;
     assert(exit_at_idle() && !pio_enabled && !select_irq_enabled);
     assert(mc_exit_request == MC_EXIT_NOW);
     mc_exit_request = MC_EXIT_NONE;
@@ -506,6 +514,12 @@ static void test_exit_handshake(void) {
     mmceman_cmd = 1;
     assert(!gc_memory_card_exit() && memcard_running);
     mmceman_cmd = 0;
+    card_present = false;
+    assert(!gc_memory_card_exit() && memcard_running);
+    card_present = true;
+    card_wanted = false; /* unplug requested */
+    assert(!gc_memory_card_exit() && memcard_running);
+    card_wanted = true;
 
     on_spin = expire_idle_exit;
     assert(!gc_memory_card_exit() && memcard_running);
@@ -534,6 +548,86 @@ static void test_switch_admission(void) {
     assert(!gc_memory_card_exit() && memcard_running);
     assert(mc_exit_request == MC_EXIT_NONE && !gc_mmceman_block_idle());
     gc_mmceman_block_cancel();
+}
+
+static void test_card_switch(void) {
+    memcard_running = true;
+    card_present = card_wanted = pins[PIN_MC_CONNECTED] = true;
+    cardman_idle = true;
+    int_fifo = false;
+    on_spin = NULL;
+
+    /* Not while Core 0 has an MMCE command pending */
+    mmceman_cmd = 1;
+    assert(!gc_memory_card_unplug() && card_wanted && card_present);
+    mmceman_cmd = 0;
+
+    /* An erase/write in progress holds the card on the bus. Core 0 does not
+     * wait: Core 1 may be waiting for it in an MMCE block read. */
+    completion_scheduled = true;
+    completion_deadline = now + 1000000;
+    assert(!gc_memory_card_unplug() && !card_wanted);
+    card_presence();
+    assert(card_present && pins[PIN_MC_CONNECTED]);
+    assert(!gc_memory_card_unplug() && !exit_at_idle() && !gc_memory_card_exit());
+    completion_scheduled = false;
+
+    /* Nor does an MMCE block read: its next command could not reach the
+     * card. A sector waiting for its fetch, or command bytes waiting, too. */
+    assert(gc_mmceman_block_request_read_sector(8, 2));
+    card_presence();
+    assert(!gc_memory_card_unplug() && card_present);
+    gc_mmceman_block_cancel();
+    uint8_t sector[512];
+    block_buffer = sector;
+    card_presence();
+    assert(!gc_memory_card_unplug() && card_present);
+    block_buffer = NULL;
+    rx_level = 1;
+    card_presence();
+    assert(!gc_memory_card_unplug() && card_present);
+    rx_level = 0;
+    card_presence();
+    assert(gc_memory_card_unplug() && !card_present && !pins[PIN_MC_CONNECTED]);
+
+    /* A select that started before presence dropped still gets MMCE */
+    assert(gc_mmceman_block_request_read_sector(8, 2));
+
+    /* Set Access Mode is refused while the card loads */
+    select_again();
+    rx_level = 1;
+    pio0->rxf[cmd_reader.sm] = 1;
+    on_spin = deselect;
+    mce_interrupt_pending = false;
+    mc_block_set_accessmode();
+    assert(mmceman_cmd == 0 && !mce_interrupt_pending && !gc_mmceman_block_idle());
+
+    /* Back once requested and loaded, without an INT during the block read */
+    card_presence();
+    assert(!card_present);
+    cardman_idle = false;
+    gc_memory_card_plug();
+    card_presence();
+    assert(!card_present && !pins[PIN_MC_CONNECTED]);
+    cardman_idle = true;
+    card_state = 0;
+    interrupt_enabled = true;
+    card_presence();
+    assert(card_present && pins[PIN_MC_CONNECTED] && card_state == CARD_READY && !interrupt_enabled);
+    assert(!int_fifo);
+    gc_mmceman_block_cancel();
+
+    /* With MMCE idle, the INT tells the host the card is back */
+    assert(!gc_memory_card_unplug());
+    card_presence();
+    assert(gc_memory_card_unplug() && !card_present);
+    gc_memory_card_plug();
+    card_presence();
+    assert(card_present && int_fifo);
+    int_fifo = false;
+
+    memcard_running = false;
+    assert(gc_memory_card_unplug());
 }
 
 static void test_block_reads(void) {
@@ -633,9 +727,9 @@ int main(void) {
     static iobank0_mock_t iobank0;
     iobank0_hw = &iobank0;
     int_timeout_count = 187500;
-    DMA_WAIT_CHAN = EXI_WAIT;
-    DMA_WRITE_CHAN = EXI_WRITE;
-    DMA_BLOCK_READ_CHAN = EXI_READ;
+    dma_wait_chan = EXI_WAIT;
+    dma_write_chan = EXI_WRITE;
+    dma_block_read_chan = EXI_READ;
     PIO_SPI_DMA_TX_CMD_CHAN = QSPI_TX_CMD;
     PIO_SPI_DMA_RX_CMD_CHAN = QSPI_RX_CMD;
     PIO_SPI_DMA_TX_DATA_CHAN = QSPI_TX;
@@ -651,6 +745,7 @@ int main(void) {
     test_exit_aborts_dma();
     test_exit_handshake();
     test_switch_admission();
+    test_card_switch();
     test_block_reads();
     test_block_writes();
     test_readonly_cancels_blocks();
