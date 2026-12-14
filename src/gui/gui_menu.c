@@ -133,43 +133,35 @@ static unsigned default_card_blocks(uint8_t size_mbit) {
     return gc_cardman_size_to_blocks((uint32_t)size_mbit * 128u * 1024u);
 }
 
+static void set_blocks_label(lv_obj_t *label, const char *prefix, uint8_t size_mbit) {
+    lv_label_set_text_fmt(label, "%s%u Blocks", prefix, default_card_blocks(size_mbit));
+}
+
+/* "Off" or the seconds, for the timeouts */
+static void set_seconds_label(lv_obj_t *label, const char *prefix, uint8_t seconds) {
+    if (seconds)
+        lv_label_set_text_fmt(label, "%s%us", prefix, (unsigned)seconds);
+    else
+        lv_label_set_text_fmt(label, "%sOff", prefix);
+}
+
 static void ui_set_display_timeout(uint8_t display_timeout) {
-    char text[8];
-
-    if (auto_off_options[0].value == display_timeout) {
-        lv_label_set_text_static(auto_off_lbl, "Off");
-        ui_menu_focus_on_open(lv_obj_get_parent(auto_off_options[0].selection_lbl));
-
-        sprintf(text, "> Off"), lv_label_set_text(auto_off_options[0].selection_lbl, text);
-    } else {
-        sprintf(text, "  Off"), lv_label_set_text(auto_off_options[0].selection_lbl, text);
-    }
-
-    for (size_t i = 1; i < ARRAY_SIZE(auto_off_options); i++) {
-        if (auto_off_options[i].value == display_timeout) {
-            lv_label_set_text_fmt(auto_off_lbl, "%us", (unsigned)display_timeout);
+    set_seconds_label(auto_off_lbl, "", display_timeout);
+    for (size_t i = 0; i < ARRAY_SIZE(auto_off_options); i++) {
+        bool selected = auto_off_options[i].value == display_timeout;
+        set_seconds_label(auto_off_options[i].selection_lbl, selected ? "> " : "  ", auto_off_options[i].value);
+        if (selected)
             ui_menu_focus_on_open(lv_obj_get_parent(auto_off_options[i].selection_lbl));
-
-            sprintf(text, "> %hhus", auto_off_options[i].value), lv_label_set_text(auto_off_options[i].selection_lbl, text);
-        } else {
-            sprintf(text, "  %hhus", auto_off_options[i].value), lv_label_set_text(auto_off_options[i].selection_lbl, text);
-        }
     }
 }
 
 static void ui_set_display_dim(uint8_t timeout) {
-    char text[12];
+    set_seconds_label(dim_lbl, "", timeout);
     for (size_t i = 0; i < ARRAY_SIZE(dim_options); i++) {
-        uint8_t value = dim_options[i].value;
-        if (value == timeout) {
-            if (value) snprintf(text, sizeof(text), "%us", value);
-            else snprintf(text, sizeof(text), "Off");
-            lv_label_set_text(dim_lbl, text);
+        bool selected = dim_options[i].value == timeout;
+        set_seconds_label(dim_options[i].selection_lbl, selected ? "> " : "  ", dim_options[i].value);
+        if (selected)
             ui_menu_focus_on_open(lv_obj_get_parent(dim_options[i].selection_lbl));
-        }
-        if (value) snprintf(text, sizeof(text), "%c %us", value == timeout ? '>' : ' ', value);
-        else snprintf(text, sizeof(text), "%c Off", value == timeout ? '>' : ' ');
-        lv_label_set_text(dim_options[i].selection_lbl, text);
     }
 }
 
@@ -187,29 +179,20 @@ static void update_contrast_summary(uint8_t value) {
 }
 
 static void ui_set_display_contrast(uint8_t display_contrast) {
-    char text[8];
     update_contrast_summary(display_contrast);
-
     for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
-        if (contrast_options[i].value == display_contrast) {
+        bool selected = contrast_options[i].value == display_contrast;
+        lv_label_set_text_fmt(contrast_options[i].selection_lbl, "%s%u%%", selected ? "> " : "  ",
+                              (unsigned)contrast_options[i].label_value);
+        if (selected)
             ui_menu_focus_on_open(lv_obj_get_parent(contrast_options[i].selection_lbl));
-
-            sprintf(text, "> %hhu%%", contrast_options[i].label_value), lv_label_set_text(contrast_options[i].selection_lbl, text);
-        } else {
-            sprintf(text, "  %hhu%%", contrast_options[i].label_value), lv_label_set_text(contrast_options[i].selection_lbl, text);
-        }
     }
 }
 
 static void ui_set_cardsize(void) {
     for (size_t i = 0; i < ARRAY_SIZE(cardsize_options); i++) {
-
-        uint8_t value = cardsize_options[i].value;
-        unsigned blocks = default_card_blocks(value);
-        char text[16] = {};
-        bool selected = settings_get_gc_cardsize() == value;
-        snprintf(text, sizeof(text), "%c %u Blocks", selected ? '>' : ' ', blocks);
-        lv_label_set_text(cardsize_options[i].selection_lbl, text);
+        bool selected = settings_get_gc_cardsize() == cardsize_options[i].value;
+        set_blocks_label(cardsize_options[i].selection_lbl, selected ? "> " : "  ", cardsize_options[i].value);
         if (selected)
             ui_menu_focus_on_open(lv_obj_get_parent(cardsize_options[i].selection_lbl));
     }
@@ -217,16 +200,13 @@ static void ui_set_cardsize(void) {
 
 #ifdef DEBUG_USB_UART
 static void ui_set_display_vcomh(uint8_t display_vcomh) {
-    char text[16];
-
     for (size_t i = 0; i < ARRAY_SIZE(vcomh_options); i++) {
-        if (vcomh_options[i].value == display_vcomh) {
+        bool selected = vcomh_options[i].value == display_vcomh;
+        lv_label_set_text_fmt(vcomh_options[i].selection_lbl, "%s%s", selected ? "> " : "  ",
+                              vcomh_options[i].selection_text);
+        if (selected) {
             lv_label_set_text_static(vcomh_lbl, vcomh_options[i].label_text);
             ui_menu_focus_on_open(lv_obj_get_parent(vcomh_options[i].selection_lbl));
-
-            sprintf(text, "> %s", vcomh_options[i].selection_text), lv_label_set_text(vcomh_options[i].selection_lbl, text);
-        } else {
-            sprintf(text, "  %s", vcomh_options[i].selection_text), lv_label_set_text(vcomh_options[i].selection_lbl, text);
         }
     }
 }
@@ -316,12 +296,8 @@ static void evt_reset_splash(lv_event_t *event) {
 
 static void evt_set_gc_cardsize(lv_event_t *event) {
     uint8_t cardsize = (uint8_t)(intptr_t)event->user_data;
-    unsigned blocks = default_card_blocks(cardsize);
-
     settings_set_gc_cardsize(cardsize);
-    char text[16];
-    snprintf(text, sizeof(text), "%u Blocks", blocks);
-    lv_label_set_text(lbl_gc_cardsize, text);
+    set_blocks_label(lbl_gc_cardsize, "", cardsize);
     ui_set_cardsize();
     ui_menu_go_back(menu);
 }
@@ -540,21 +516,13 @@ void gui_menu_create(lv_obj_t *screen) {
         ui_label_create_grow(cont, "Auto off");
         auto_off_lbl = ui_label_create(cont, NULL);
         link_option_page(cont, &auto_off_menu, "Auto off");
-        uint8_t timeout = settings_get_display_timeout();
-        if (timeout)
-            lv_label_set_text_fmt(auto_off_lbl, "%us", timeout);
-        else
-            lv_label_set_text_static(auto_off_lbl, "Off");
+        set_seconds_label(auto_off_lbl, "", settings_get_display_timeout());
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Dim after");
         dim_lbl = ui_label_create(cont, NULL);
         link_option_page(cont, &dim_menu, "Dim after");
-        uint8_t dim = settings_get_display_dim_timeout();
-        if (dim)
-            lv_label_set_text_fmt(dim_lbl, "%us", dim);
-        else
-            lv_label_set_text_static(dim_lbl, "Off");
+        set_seconds_label(dim_lbl, "", settings_get_display_dim_timeout());
 
         cont = ui_menu_cont_create_nav(display_page);
         ui_label_create_grow(cont, "Contrast");
@@ -592,16 +560,12 @@ void gui_menu_create(lv_obj_t *screen) {
         ui_label_create_grow_scroll(cont, "Game ID");
         toggle_attach(cont, &game_id_toggle);
 
-        {
-            char text[16];
-            unsigned blocks = default_card_blocks(settings_get_gc_cardsize());
-            snprintf(text, sizeof(text), "%u Blocks", blocks);
-            cont = ui_menu_cont_create_nav(gc_page);
-            lv_obj_set_style_pad_column(cont, 2, 0);
-            ui_label_create_grow(cont, "Size");
-            lbl_gc_cardsize = ui_label_create(cont, text);
-            link_option_page(cont, &cardsize_menu, "Default Size");
-        }
+        cont = ui_menu_cont_create_nav(gc_page);
+        lv_obj_set_style_pad_column(cont, 2, 0);
+        ui_label_create_grow(cont, "Size");
+        lbl_gc_cardsize = ui_label_create(cont, NULL);
+        set_blocks_label(lbl_gc_cardsize, "", settings_get_gc_cardsize());
+        link_option_page(cont, &cardsize_menu, "Default Size");
 
         cont = ui_menu_cont_create_nav(gc_page);
         ui_label_create_grow_scroll(cont, "Encoding");
