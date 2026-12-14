@@ -34,7 +34,8 @@ static uint64_t gc_us_startup;
 volatile int reset;
 /* RX FIFO bytes of ended transactions (rx_ended), of which the handler still
  * running may read the first rx_left, see card_deselected(). rx_done: the
- * handler reads no more, the deselect drops them right away. */
+ * handler reads no more, the deselect drops them right away: commands the
+ * host sends while the handler waits (an SD read) cannot fill the FIFO. */
 static volatile uint8_t rx_ended, rx_left;
 static volatile bool rx_done;
 
@@ -47,8 +48,8 @@ static pio_t cmd_reader, dat_writer, clock_probe, int_driver;
 
 /*
  * The INT line (active low) is driven by the int_driver state machine, see
- * raise_interrupt(): low once the card is deselected, until the next select
- * or for at most 3 ms. The console latches the edge (EXIINT). Raised by
+ * raise_interrupt(): a pulse once the card is deselected (INT_PULSE_US). The
+ * console latches the edge (EXIINT). Raised by
  * - MMCE: a block result is ready (mce_interrupt_pending, which tells the
  *   next MMCE command that a sector waits),
  * - memory card: an erase/write completes, while the host enabled it (0x81).
@@ -57,8 +58,6 @@ static pio_t cmd_reader, dat_writer, clock_probe, int_driver;
  * (completion_scheduled, see schedule_completion()).
  */
 static bool interrupt_enabled, mce_interrupt_pending;
-#define INT_TIMEOUT_US 3000u
-static uint32_t int_timeout_count; /* int_driver loop: 2 cycles per count */
 static bool completion_scheduled;
 static uint32_t completion_deadline;
 static uint8_t completion_result;
@@ -164,7 +163,7 @@ static void __time_critical_func(reset_pio)(void) {
     pio_interrupt_clear(pio0, 6);
     pio_restart_sm_mask(pio0, exi_sm_mask());
 
-    pio_sm_exec(pio0, cmd_reader.sm, pio_encode_jmp(cmd_reader.offset));
+    pio_sm_exec(pio0, cmd_reader.sm, pio_encode_jmp(cmd_reader.offset + cmd_reader_wrap_target));
     pio_sm_exec(pio0, dat_writer.sm, pio_encode_jmp(dat_writer.offset));
     pio_sm_exec(pio0, clock_probe.sm, pio_encode_jmp(clock_probe.offset));
     pio_enable_sm_mask_in_sync(pio0, exi_sm_mask());
@@ -201,7 +200,6 @@ static void __time_critical_func(init_pio)(void) {
     dat_writer_program_init(pio0, dat_writer.sm, dat_writer.offset);
     clock_probe_program_init(pio0, clock_probe.sm, clock_probe.offset);
     int_driver_program_init(pio0, int_driver.sm, int_driver.offset);
-    int_timeout_count = clock_get_hz(clk_sys) / 1000000u * INT_TIMEOUT_US / 2u;
     /* INT is int_driver's until gc_memory_card_stop(), released meanwhile */
     pio_gpio_init(pio0, PIN_GC_INT);
     gpio_set_drive_strength(PIN_GC_INT, GPIO_DRIVE_STRENGTH_12MA);
@@ -284,22 +282,9 @@ static void __time_critical_func(card_deselected)(void) {
     iobank0_hw->intr[PIN_GC_SEL / 8] = GPIO_IRQ_EDGE_RISE << (4 * (PIN_GC_SEL % 8));
     stop_exi_dma(dma_wait_chan, true);
     stop_exi_dma(dma_write_chan, true);
-    /* Overrun: nobody read the bytes clocked (replies), and cmd_reader holds
-     * one more until there is room. Drop it all, as for a finished handler. */
-    const uint32_t rx_stall = 1u << (PIO_FDEBUG_RXSTALL_LSB + cmd_reader.sm);
-    bool stalled = pio0->fdebug & rx_stall;
-    if (rx_done || stalled) {
+    if (rx_done) {
         while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
             (void)pio0->rxf[cmd_reader.sm];
-        /* The stalled reader missed clock edges: it keeps part of a byte,
-         * which would shift the next command (8B came in as 11 or 01, and
-         * the host waited forever for that request's INT). Drop it unless
-         * the next transaction started already: its bits are in there then. */
-        if (stalled && gpio_get(PIN_GC_SEL))
-            pio_sm_exec(pio0, cmd_reader.sm, pio_encode_mov(pio_isr, pio_null));
-        /* Only now: a reader still stalled sets the flag again, and the next
-         * deselect would drop the bytes of a handler still reading them */
-        pio0->fdebug = rx_stall;
         rx_ended = 0;
         rx_left = 0;
     } else {
@@ -340,8 +325,8 @@ static inline __attribute__((always_inline)) void begin_transaction(void) {
         (void)pio0->rxf[cmd_reader.sm];
     rx_ended = 0;
     rx_left = 0;
-    rx_done = false;
     reset = 0;
+    rx_done = false;
     restore_interrupts(irq_state);
 }
 
@@ -354,10 +339,10 @@ uint8_t __time_critical_func(gc_receive)(uint8_t *cmd) {
 }
 
 /* Raise INT once. A raise still waiting in the FIFO covers this one too:
- * the host has not selected the card since. */
+ * its pulse comes after this call. */
 static void __time_critical_func(raise_interrupt)(void) {
     if (pio_sm_is_tx_fifo_empty(pio0, int_driver.sm))
-        pio_sm_put(pio0, int_driver.sm, int_timeout_count);
+        pio_sm_put(pio0, int_driver.sm, 0);
 }
 
 /* Completes a scheduled erase/write; called from the loops that wait for
@@ -377,6 +362,24 @@ static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t d
     completion_deadline = time_us_32() + delay_us;
     completion_scheduled = true;
     service_completion();
+}
+
+/*
+ * A long reply follows that the handler does not read: parks cmd_reader
+ * until the deselect, so the clocked bytes cannot fill the RX FIFO. Overrun,
+ * the reader lost clock edges and kept part of a byte, which shifted the next
+ * command. The partial byte goes as well; the few bytes already received are
+ * dropped by begin_transaction(). Only with at least a byte still to come:
+ * parked right at the deselect, the reader could miss a reselect (24 ns).
+ * Short replies (up to 8 bytes) fit into the FIFO.
+ */
+static void __time_critical_func(park_reader)(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    if (!reset && !gpio_get(PIN_GC_SEL) && !(gpio_get_irq_event_mask(PIN_GC_SEL) & GPIO_IRQ_EDGE_RISE)) {
+        pio_sm_exec(pio0, cmd_reader.sm, pio_encode_jmp(cmd_reader.offset + cmd_reader_offset_skip));
+        pio_sm_exec(pio0, cmd_reader.sm, pio_encode_mov(pio_isr, pio_null));
+    }
+    restore_interrupts(irq_state);
 }
 
 /* The handler reads no more of this transaction: waits for its end */
@@ -525,6 +528,9 @@ static void __time_critical_func(gc_mc_read)(void) {
     }
     if (unlock_stage != 0) {
         mc_unlock_continue();
+        /* The rest of the message is not read */
+        if (gc_mc_wait_dma(dma_wait_chan))
+            park_reader();
         return;
     }
 
@@ -534,14 +540,15 @@ static void __time_critical_func(gc_mc_read)(void) {
     gc_mc_data_interface_setup_read_page(offset_u32 / GC_PAGE_SIZE, true);
 
     volatile gc_mcdi_page_t *page = gc_mc_data_interface_get_page();
-    if (page->page_state != PAGE_DATA_AVAILABLE) {
+    bool available = page->page_state == PAGE_DATA_AVAILABLE;
+    if (available) {
+        dma_channel_set_read_addr(dma_block_read_chan, page->data, false);
+        dma_channel_set_trans_count(dma_block_read_chan, GC_PAGE_SIZE, false);
+    } else {
         log(LOG_ERROR, "%s: page %u not available\n", __func__, offset_u32 / GC_PAGE_SIZE);
-        return;
     }
-    dma_channel_set_read_addr(dma_block_read_chan, page->data, false);
-    dma_channel_set_trans_count(dma_block_read_chan, GC_PAGE_SIZE, false);
-    if (gc_mc_wait_dma(dma_wait_chan))
-        gc_mc_start_dma(dma_block_read_chan);
+    if (gc_mc_wait_dma(dma_wait_chan) && (!available || gc_mc_start_dma(dma_block_read_chan)))
+        park_reader();
 }
 
 
@@ -633,6 +640,7 @@ static void __time_critical_func(mc_get_game_name)(void) {
     uint8_t i = 0;
     uint8_t _;
     (void)gc_receive(&_);
+    park_reader();
     while (name[i] != 0x00 && i < 64) {
         gc_mc_respond(name[i++]);
     }
@@ -666,17 +674,16 @@ static bool __time_critical_func(mc_block_receive_range)(uint32_t *sector, uint1
     return true;
 }
 
-/* Memory card probe and reads reuse both channels, which makes this stale:
+/* Memory card probes and reads reuse its channel, which makes this stale:
  * mc_main_loop() clears block_dma_ready for them. */
 static void __time_critical_func(mc_block_dma_setup)(void) {
     dma_channel_set_read_addr(dma_block_read_chan, block_buffer, false);
     dma_channel_set_trans_count(dma_block_read_chan, GC_PAGE_SIZE, false);
-    /* TX DMA can finish while bytes are still queued in PIO. Count clocks via RX as well. */
-    dma_channel_set_trans_count(dma_wait_chan, GC_PAGE_SIZE, false);
     block_dma_ready = true;
 }
 
 static void __time_critical_func(mc_block_read_ready)(void) {
+    rx_done = true;
     while (!gc_mmceman_block_read_result(&block_buffer))
         tight_loop_contents();
     if (block_buffer) {
@@ -730,8 +737,13 @@ static void __time_critical_func(mc_block_read)(bool queued) {
     if (!queued && !block_dma_ready)
         mc_block_dma_setup();
     block_dma_ready = false;
-    if (!start_exi_dma((queued ? 0 : 1u << dma_block_read_chan) | (1u << dma_wait_chan))
-        || !gc_mc_wait_dma(dma_wait_chan) || !gc_mc_wait_dma(dma_block_read_chan))
+    if (!queued && !gc_mc_start_dma(dma_block_read_chan))
+        return;
+    park_reader();
+    /* The host deselects once it has the sector. Cut short, the deselect
+     * stopped the DMA: the sector is sent again. */
+    wait_for_deselect();
+    if (dma_channel_hw_addr(dma_block_read_chan)->transfer_count != 0)
         return;
 
     block_buffer = NULL;
@@ -954,7 +966,7 @@ static void __time_critical_func(mc_main_loop)(bool booting) {
          * them while the game's card library waits for its DSP mid-unlock. */
         if (cmd != GC_MC_READ_CMD && cmd != GC_MC_PROBE_CMD && cmd != GC_MCE_CMD_IDENTIFIER)
             unlock_stage = 0;
-        /* These reuse the MMCE block read's DMA channels */
+        /* These reuse the MMCE block read's DMA channel */
         if (cmd == GC_MC_PROBE_CMD || cmd == GC_MC_READ_CMD)
             block_dma_ready = false;
         switch (cmd) {
@@ -1012,7 +1024,7 @@ static void __time_critical_func(int_release)(void) {
     pio_sm_set_enabled(pio0, int_driver.sm, false);
     pio_sm_clear_fifos(pio0, int_driver.sm);
     pio_sm_restart(pio0, int_driver.sm);
-    pio_sm_exec(pio0, int_driver.sm, pio_encode_jmp(int_driver.offset + int_driver_offset_idle));
+    pio_sm_exec(pio0, int_driver.sm, pio_encode_jmp(int_driver.offset));
     pio_sm_set_pins_with_mask(pio0, int_driver.sm, 1u << PIN_GC_INT, 1u << PIN_GC_INT);
     pio_sm_set_enabled(pio0, int_driver.sm, true);
 }

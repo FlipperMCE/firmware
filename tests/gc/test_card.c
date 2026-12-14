@@ -181,7 +181,7 @@ static bool pio_sm_is_tx_fifo_empty(PIO pio, uint sm) {
 static void pio_sm_put(PIO pio, uint sm, uint32_t data) {
     assert(pio == pio0);
     if (sm == int_driver.sm) {
-        assert(!int_fifo && data == int_timeout_count);
+        assert(!int_fifo);
         int_fifo = true;
         int_raises++;
     }
@@ -284,8 +284,7 @@ static void finish_rx_tail(void) {
     rx_level -= left;
 }
 
-/* SEL rising edge. The mock cannot see the IRQ drain the FIFO with plain
- * reads, so a finished handler's transaction leaves no bytes. */
+/* SEL rising edge */
 static void deselect(void) {
     assert(!irq_masked && pio_enabled);
     pins[PIN_GC_SEL] = true;
@@ -359,15 +358,6 @@ static void test_deselect(void) {
     initial_rx_level = 3;
     deselect();
     assert(rx_ended == 3 && rx_left == 2);
-
-    /* Overrun: the IRQ drops everything, also what the handler had left
-     * (the mock FIFO cannot be drained, so it is empty here) */
-    assert(reset && rx_left == 2);
-    pio0->fdebug = 1u << (PIO_FDEBUG_RXSTALL_LSB + cmd_reader.sm);
-    initial_rx_level = 0;
-    deselect();
-    assert(rx_ended == 0 && rx_left == 0);
-    pio0->fdebug = 0;
 }
 
 static void finish_write_payload(void) {
@@ -732,7 +722,6 @@ int main(void) {
     int_driver.sm = 3;
     static iobank0_mock_t iobank0;
     iobank0_hw = &iobank0;
-    int_timeout_count = 187500;
     dma_wait_chan = EXI_WAIT;
     dma_write_chan = EXI_WRITE;
     dma_block_read_chan = EXI_READ;

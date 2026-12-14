@@ -28,7 +28,13 @@
 ; never needs a restart between transactions, so a command selected right
 ; after a deselect (libogc2: well under 1 us) is received whole, and clocks
 ; for other devices on the channel are ignored.
+;
+; Core 1 parks the reader at `skip` once a handler reads no more of the
+; transaction (a reply follows): nothing piles up in the RX FIFO, and the
+; reader picks up again by itself when the host deselects.
 .program cmd_reader
+public skip:
+    wait 1 gpio PIN_GC_SEL  ; parked: until the end of the transaction
 .wrap_target
 next_edge:
     wait 0 gpio PIN_GC_CLK  ; wait for clock low
@@ -71,25 +77,17 @@ bit_wait:
     irq set 6
 .wrap                                 ; wrap for next byte
 
-; Card interrupt. Core 1 raises it by putting a timeout count into the TX
-; FIFO. Once SEL is high (no transaction running), INT goes low until the
-; next select or until the count ran out (2 cycles per count, 3 ms), as on
-; a real card: the console latches the edge (EXIINT). Fills the last 7
-; instruction slots of the PIO block.
+; Card interrupt. Core 1 raises it by putting any word into the TX FIFO.
+; Once SEL is high (no transaction running), INT pulses low for 32 cycles:
+; the clock divider sets the width (INT_PULSE_US). The console latches the
+; edge (EXIINT), as for a real card.
 .program int_driver
 .wrap_target
-release:
     set pins, 1                       ; INT released
-public idle:
-    out x, 32                         ; autopull: wait for a raise
+    out null, 32                      ; autopull: wait for a raise
     wait 1 gpio PIN_GC_SEL            ; not inside a transaction
-    set pins, 0                       ; INT low
-low:
-    jmp pin count                     ; SEL high: keep it low
-    jmp release                       ; next select
-count:
-    jmp x-- low
-.wrap                                 ; timeout
+    set pins, 0 [31]                  ; INT low
+.wrap
 
 % c-sdk {
 
@@ -150,11 +148,14 @@ static inline void clock_probe_program_init(PIO pio, uint sm, uint offset) {
 }
 
 
+/* Width of the INT pulse: 32 int_driver cycles */
+#define INT_PULSE_US 10u
+
 static inline void int_driver_program_init(PIO pio, uint sm, uint offset) {
     pio_sm_config c = int_driver_program_get_default_config(offset);
 
     sm_config_set_set_pins(&c, PIN_GC_INT, 1);
-    sm_config_set_jmp_pin(&c, PIN_GC_SEL);
+    sm_config_set_clkdiv(&c, (float)clock_get_hz(clk_sys) / 1e6f * INT_PULSE_US / 32.0f);
     sm_config_set_out_shift(&c, true, true, 32);
     pio_sm_set_pins_with_mask(pio, sm, 1u << PIN_GC_INT, 1u << PIN_GC_INT);
     pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_INT, 1, true);

@@ -99,6 +99,8 @@ static void gc_dirty_mark(uint32_t segment);
 #define pio_encode_out(...) 0
 #define pio_null 0
 #define dat_writer_wrap_target 0
+#define cmd_reader_wrap_target 1
+#define cmd_reader_offset_skip 0
 #define pio_get_dreq(...) 0
 #define pio_spi_init(...) ((void)0)
 #define pio_qspi_init(...) ((void)0)
@@ -106,7 +108,6 @@ static void gc_dirty_mark(uint32_t segment);
 #define dat_writer_program_init(...) ((void)0)
 #define clock_probe_program_init(...) ((void)0)
 #define int_driver_program_init(...) ((void)0)
-#define int_driver_offset_idle 0
 #define pio_encode_set(...) 0
 #define pio_pins 0
 #define pio_sm_set_enabled(...) ((void)0)
