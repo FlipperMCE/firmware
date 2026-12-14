@@ -175,7 +175,8 @@ static void pio_sm_clear_fifos(PIO pio, uint sm) {
 }
 
 static bool pio_sm_is_tx_fifo_empty(PIO pio, uint sm) {
-    assert(pio == pio0);
+    if (pio != pio0) /* PSRAM's: sent at once */
+        return true;
     return sm != int_driver.sm || !int_fifo;
 }
 

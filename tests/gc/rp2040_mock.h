@@ -35,6 +35,7 @@ typedef int critical_section_t;
 #define GPIO_IRQ_EDGE_RISE 8
 #define GPIO_FUNC_SIO 5
 #define PIO_FDEBUG_RXSTALL_LSB 0
+#define PIO_FDEBUG_TXSTALL_LSB 24
 #define NUM_CORES 2
 #define NUM_BANK0_GPIOS 30
 #define check_gpio_param(pin) ((void)(pin))
@@ -89,6 +90,7 @@ static void gc_dirty_mark(uint32_t segment);
 #define pio_encode_jmp(...) 0
 #define pio_sm_exec(...) ((void)0)
 #define pio_sm_set_pindirs_with_mask(...) ((void)0)
+#define pio_sm_set_set_pins(...) ((void)0)
 #define pio_add_program(...) 0
 #define pio_remove_program(...) ((void)0)
 #define pio_claim_unused_sm(...) 0

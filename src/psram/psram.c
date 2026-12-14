@@ -65,7 +65,7 @@ static test_t psram_tests[] = {
     prepare_test_3,
 };
 
-#define NUM_TESTS ((double)sizeof(psram_tests)/sizeof(*psram_tests))
+#define NUM_TESTS (sizeof(psram_tests) / sizeof(*psram_tests))
 
 static void __time_critical_func(psram_lock_for_dma)(void) {
     for (;;) {
@@ -151,7 +151,7 @@ static void psram_run_tests(void) {
     uint64_t end = time_us_64();
     printf("PSRAM passed all tests -- took %.2f ms -- avg speed %.2f kB/s\n",
         (double)(end - start) / 1000.0, (double)
-        1000000.0 * (double)(NUM_TESTS * TEST_CYCLES * TEST_BLOCK_SIZE * 2) / (double)(end - start) / 1024.0);
+        1000000.0 * (double)(NUM_TESTS * TEST_CYCLES * TEST_BLOCK_SIZE * 2u) / (double)(end - start) / 1024.0);
 }
 
 void psram_init(void) {
