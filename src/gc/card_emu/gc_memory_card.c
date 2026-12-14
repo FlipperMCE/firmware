@@ -52,7 +52,7 @@ static pio_t cmd_reader, dat_writer, clock_probe, int_driver;
  * raise_interrupt(): low once the card is deselected, until the next select
  * or for at most 3 ms. The console latches the edge (EXIINT). Raised by
  * - MMCE: a block result is ready (mce_interrupt_pending, which tells the
- *   next command that a sector waits),
+ *   next MMCE command that a sector waits),
  * - memory card: an erase/write completes, while the host enabled it (0x81).
  *   Clear Status (0x89) only clears the status register's error bits.
  * Erase/write complete after a delay: the card reads busy until then
@@ -950,15 +950,23 @@ static void __time_critical_func(mc_main_loop)(void) {
         if (res == RECEIVE_RESET)
             continue;
 
-        bool sector_ready = mce_interrupt_pending;
-        mce_interrupt_pending = false;
+        /* The ready sector is for the next MMCE command: memory card commands
+         * may come in between (a game's, while Swiss's MMCE patch goes on
+         * without the EXI lock its card library holds) */
+        bool sector_ready = false;
+        if (cmd == GC_MCE_CMD_IDENTIFIER) {
+            sector_ready = mce_interrupt_pending;
+            mce_interrupt_pending = false;
+        }
         service_completion();
         if (!card_present) {
             mc_no_card_cmd(cmd, sector_ready);
             continue;
         }
-        /* An unlock is a series of reads: anything else ends it */
-        if (cmd != GC_MC_READ_CMD)
+        /* An unlock is a series of reads: any other memory card command
+         * ends it. Not the ID probe or MMCE requests: the MMCE driver uses
+         * them while the game's card library waits for its DSP mid-unlock. */
+        if (cmd != GC_MC_READ_CMD && cmd != GC_MC_PROBE_CMD && cmd != GC_MCE_CMD_IDENTIFIER)
             unlock_stage = 0;
         /* These reuse the MMCE block read's DMA channels */
         if (cmd == GC_MC_PROBE_CMD || cmd == GC_MC_READ_CMD)

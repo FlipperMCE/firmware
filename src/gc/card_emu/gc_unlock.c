@@ -162,7 +162,8 @@ static void __time_critical_func(update_cipher)(uint32_t* cipher, uint32_t count
  *
  * Message 1 is recognised by its address, so an unlock the host starts over
  * always starts over here too. The reads that follow it are messages 2 to 4;
- * any other command in between ends the unlock (mc_main_loop).
+ * any other memory card command in between ends the unlock (mc_main_loop);
+ * the ID probe and MMCE requests do not.
  * The message 2 reply must be ready within the latency filler (64 us at
  * 16 MHz): the flash ID is therefore worked out during message 1.
  */
