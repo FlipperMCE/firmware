@@ -162,10 +162,8 @@ static void pio_enable_sm_mask_in_sync(PIO pio, uint32_t mask) {
 }
 
 static void pio_sm_clear_fifos(PIO pio, uint sm) {
-    if (sm == cmd_reader.sm) {
-        assert(!pio_enabled);
+    if (sm == cmd_reader.sm)
         rx_level = 0;
-    }
     if (sm == int_driver.sm)
         int_fifo = false;
     pio->rxf[sm] = pio->txf[sm] = 0;
@@ -335,6 +333,7 @@ static void test_deselect(void) {
     assert(!gc_mc_start_dma(EXI_WRITE));
     sel_irq = 0;
     rx_level = 1;
+    pio0->rxf[cmd_reader.sm] = 0x83;
     assert(gc_receive(&cmd) == RECEIVE_OK && rx_level == 0 && cmd == 0x83);
 
     /* The payload's last byte is still in the FIFO: the DMA finishes it */

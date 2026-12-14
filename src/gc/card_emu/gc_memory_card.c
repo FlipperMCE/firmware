@@ -252,10 +252,10 @@ static void __time_critical_func(restart_writer)(void) {
     pio_sm_exec(pio0, dat_writer.sm, pio_encode_jmp(dat_writer.offset));
 }
 
-/* Drops what is left in the RX FIFO */
+/* Drops what is left in the RX FIFO, all at once (cmd_reader's TX FIFO is
+ * unused) */
 static void __time_critical_func(drop_rx)(void) {
-    while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
-        (void)pio_sm_get(pio0, cmd_reader.sm);
+    pio_sm_clear_fifos(pio0, cmd_reader.sm);
 }
 
 /*
@@ -347,9 +347,10 @@ void __time_critical_func(gc_mc_respond)(uint8_t ch) {
  * A long reply follows that the handler does not read: parks cmd_reader
  * until the deselect, so the clocked bytes cannot fill the RX FIFO. Overrun,
  * the reader lost clock edges and kept part of a byte, which shifted the next
- * command. The partial byte goes as well; the few bytes already received are
- * dropped at the deselect (rx_done). Only with at least a byte still to come:
- * parked right at the deselect, the reader could miss a reselect (24 ns).
+ * command. Parked, nothing arrives until the deselect: the partial byte (ISR)
+ * and the bytes already received go right away. Only with at least a byte
+ * still to come: parked right at the deselect, the reader could miss a
+ * reselect (24 ns).
  * Short replies (up to 8 bytes) fit into the FIFO.
  */
 static void __time_critical_func(park_reader)(void) {
@@ -357,6 +358,7 @@ static void __time_critical_func(park_reader)(void) {
     if (!reset && !gpio_get(PIN_GC_SEL) && !(gpio_get_irq_event_mask(PIN_GC_SEL) & GPIO_IRQ_EDGE_RISE)) {
         pio_sm_exec(pio0, cmd_reader.sm, pio_encode_jmp(cmd_reader.offset + cmd_reader_offset_skip));
         pio_sm_exec(pio0, cmd_reader.sm, pio_encode_mov(pio_isr, pio_null));
+        drop_rx();
     }
     restore_interrupts(irq_state);
 }
