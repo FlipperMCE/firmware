@@ -31,8 +31,14 @@ void usb_session_drain(unsigned room) { (void)room; }
 #include "../../src/serial_input.c"
 static device_mode_t mode = DEVICE_MODE_MC, requested = DEVICE_MODE_MC;
 device_mode_t device_mode_get(void) { return mode; }
-bool device_mode_request(device_mode_t target) { requested = target; return true; }
-bool gecko_mode_running(void) { return true; }
+/* Like device_mode.c: USB storage ends when the computer ejects the drive */
+bool device_mode_request(device_mode_t target) {
+    if (mode == DEVICE_MODE_USB_STORAGE) return false;
+    requested = target;
+    return true;
+}
+bool device_mode_switching(void) { return requested != mode; }
+device_mode_t device_mode_requested(void) { return requested; }
 void usbgecko_get_status(usbgecko_status_t *status) { *status = (usbgecko_status_t){0}; }
 void sdgecko_get_status(sdgecko_status_t *status) { *status = (sdgecko_status_t){0}; }
 bool gc_mmceman_ready(void) { return ready; }
@@ -118,13 +124,11 @@ int main(void) {
     run("set mode mass\n");
     assert(requested == DEVICE_MODE_USB_STORAGE);
 
-    /* USB storage: only back to the card */
+    /* USB storage: no commands until the drive is ejected */
     mode = DEVICE_MODE_USB_STORAGE;
     requested = DEVICE_MODE_USB_STORAGE;
-    run("set mode sdgecko\nstatus\nls\n");
+    run("set mode sdgecko\nstatus\nls\nset mode gc\n");
     assert(requested == DEVICE_MODE_USB_STORAGE);
-    run("set mode gc\n");
-    assert(requested == DEVICE_MODE_MC);
 
     /* reset works in every mode, like sd2psXtd */
     run("version\nhelp\nreset bl\nreset dev\n");

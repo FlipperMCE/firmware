@@ -1,11 +1,7 @@
 #pragma once
 
-#include <stdbool.h>
+#include "device_mode.h"
 
-/* For device_mode: start exporting the microSD over USB, or retry mounting it
- * after the drive was ejected and the remount failed. */
-bool usb_mass_enter(void);
-bool usb_mass_retry_mount(void);
-
-/* Main loop, every iteration */
-void usb_mass_task(void);
+/* USB storage: the microSD as a USB drive, from memory card mode, until the
+ * computer ejects it. Raw access: the filesystem is unmounted meanwhile. */
+extern const run_mode_t usb_storage_mode;

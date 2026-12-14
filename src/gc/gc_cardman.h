@@ -25,10 +25,6 @@ void gc_cardman_flush(void);
 void gc_cardman_open(void);
 /* Save and close the card image */
 bool gc_cardman_close(void);
-/* Close the card image and unmount the microSD, for raw access by the host or
- * another mode. gc_cardman_reclaim_sd() mounts it again. */
-bool gc_cardman_release_sd(void);
-bool gc_cardman_reclaim_sd(void);
 int gc_cardman_get_idx(void);
 int gc_cardman_get_channel(void);
 uint32_t gc_cardman_get_card_size(void);
@@ -62,5 +58,5 @@ void gc_cardman_set_variant(int variant);
 bool gc_cardman_needs_update(void);
 bool gc_cardman_is_accessible(void);
 bool gc_cardman_is_idle(void);
-bool gc_cardman_set_sd_mode(bool sd_mode);
-bool gc_cardman_is_sd_mode(void);
+/* Open the current card again (card switch), e.g. after exclusive access */
+void gc_cardman_request_reload(void);

@@ -42,6 +42,12 @@ static inline void gc_mmceman_post(uint8_t cmd) {
     mmceman_cmd = cmd;
 }
 
+/* Core 0: the posted command is done, Core 1 goes on */
+static inline void gc_mmceman_ack(void) {
+    atomic_thread_fence(memory_order_release);
+    mmceman_cmd = 0;
+}
+
 void gc_mmceman_task(void);
 
 /* No card or MMCE operation in progress */

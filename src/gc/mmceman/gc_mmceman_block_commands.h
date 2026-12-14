@@ -27,3 +27,13 @@ void gc_mmceman_block_reset_status(void);
 
 /* Both cores */
 bool gc_mmceman_block_idle(void);
+
+/* MMCE exclusive mode: the console has the raw microSD, writes allowed.
+ * Set by Core 0 (gc.c) before it acknowledges the access mode request. */
+extern volatile bool gc_mmceman_block_exclusive;
+static inline bool gc_mmceman_block_is_exclusive(void) {
+    return gc_mmceman_block_exclusive;
+}
+static inline void gc_mmceman_block_set_exclusive(bool exclusive) {
+    gc_mmceman_block_exclusive = exclusive;
+}

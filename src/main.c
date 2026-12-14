@@ -1,29 +1,27 @@
-#include <hardware/gpio.h>
 #include <stdio.h>
-#include "pico/stdio.h"
-#include "pico/stdlib.h"
-#include "pico/bootrom.h"
+
 #include "hardware/clocks.h"
 #include "hardware/structs/bus_ctrl.h"
+#include "hardware/uart.h"
+#include "pico/bootrom.h"
+#include "pico/stdlib.h"
 
-#include "input.h"
-#include "serial_input.h"
 #include "config.h"
 #include "debug.h"
-#include "pico/time.h"
-#include "sd.h"
-#include "settings.h"
-#include "version/version.h"
-#include "psram/psram.h"
-
+#include "device_mode.h"
+#include "game_db/game_db.h"
 #include "gc.h"
 #include "gui.h"
+#include "input.h"
 #include "oled.h"
-#include "gecko_mode.h"
-
-#include "game_db/game_db.h"
-#include "usb_mass.h"
+#include "psram/psram.h"
+#include "serial_input.h"
+#include "settings.h"
 #include "usb_session.h"
+#include "version/version.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#endif
 
 /* reboot to bootloader if either button is held on startup
    to make the device easier to flash when assembled inside case */
@@ -39,24 +37,29 @@ static void check_bootloader_reset(void) {
 }
 
 static void debug_task(void) {
-
     for (int i = 0; i < 10; ++i) {
         char ch = debug_get();
-        if (ch) {
-            #if DEBUG_USB_UART
-                putchar(ch);
-            #else
-                if (ch == '\n')
-                    uart_putc_raw(UART_PERIPH, '\r');
-                uart_putc_raw(UART_PERIPH, ch);
-            #endif
-        } else {
+        if (!ch)
             break;
-        }
+#if DEBUG_USB_UART
+        putchar(ch);
+#else
+        if (ch == '\n')
+            uart_putc_raw(UART_PERIPH, '\r');
+        uart_putc_raw(UART_PERIPH, ch);
+#endif
     }
 }
 
-
+/* Every main loop pass, whatever the mode, also while modes switch */
+static void service(void) {
+    debug_task();
+    usb_session_task();
+    gui_task();
+    input_task();
+    oled_task();
+    serial_input_task();
+}
 
 int main() {
     input_init();
@@ -70,7 +73,6 @@ int main() {
     clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS, mhz * 1000000, mhz * 1000000);
 
     usb_session_init();
-    usb_session_task();
 
     /* set up core1 as high priority bus access */
     bus_ctrl_hw->priority |= BUSCTRL_BUS_PRIORITY_PROC1_BITS;
@@ -81,24 +83,16 @@ int main() {
     printf("FlipperMCE HW Variant: %s\n", flippermce_variant);
 
     settings_init();
-    usb_session_task();
-
     psram_init();
 #if !FLIPPER
     game_db_init();
 #endif
 
     gc_init();
-    gecko_mode_boot();
-    while (1) {
-        debug_task();
-        usb_session_task();
-        usb_mass_task();
-        gc_task();
-        gecko_mode_task();
-        gui_task();
-        input_task();
-        oled_task();
-        serial_input_task();
-    }
+#if USBGECKO_FTDI
+    usb_ftdi_load(); /* before the menu: it offers the mode only with the file */
+#endif
+    gui_init();
+
+    device_mode_run(settings_get_start_mode(), service);
 }

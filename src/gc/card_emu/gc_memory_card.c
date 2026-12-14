@@ -408,7 +408,7 @@ static bool __time_critical_func(wait_for_deselect)(void) {
  * as the card is deselected, and the console latches the edge.
  */
 static bool __time_critical_func(exit_at_idle)(void) {
-    if (completion_scheduled || mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle()
+    if (completion_scheduled || mmceman_cmd || gc_mmceman_block_is_exclusive() || !gc_mmceman_block_idle()
         || !card_present)
         return false;
 
@@ -799,7 +799,7 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
     block_buffer = NULL;
     gc_mmceman_block_cancel();
     bool exclusive = mode != 0;
-    if (exclusive != gc_cardman_is_sd_mode()) {
+    if (exclusive != gc_mmceman_block_is_exclusive()) {
         mmceman_mode = exclusive;
         gc_mmceman_post(MMCEMAN_CMDS_SET_ACCESS_MODE);
         while (mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE) {
@@ -812,7 +812,7 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
     /* Leaving exclusive mode reloads the card: off the bus, then back with
      * INT asserted (mc_main). libogc2 keeps waiting through that (reattach),
      * so answer only then: the host's shutdown returns with the card ready. */
-    bool switched = exclusive == gc_cardman_is_sd_mode();
+    bool switched = exclusive == gc_mmceman_block_is_exclusive();
     bool card_reload_pending = !exclusive && gc_cardman_needs_update();
     if (switched && !card_reload_pending)
         notify_mce();
@@ -833,7 +833,7 @@ static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
             mc_get_dev_id();
             break;
         case MCE_GET_ACCESS_MODE:
-            mode = gc_cardman_is_sd_mode() ? 1 : 0;
+            mode = gc_mmceman_block_is_exclusive() ? 1 : 0;
             (void)gc_receive(&cmd); // buffer byte
             gc_mc_respond(mode);
             break;
@@ -1142,7 +1142,7 @@ static void wait_for_exit(void) {
 bool gc_memory_card_exit(void) {
     if (!memcard_running)
         return true;
-    if (mmceman_cmd || gc_cardman_is_sd_mode() || !gc_mmceman_block_idle() || !card_present || !card_wanted)
+    if (mmceman_cmd || gc_mmceman_block_is_exclusive() || !gc_mmceman_block_idle() || !card_present || !card_wanted)
         return false;
 
     uint64_t deadline = time_us_64() + 250000;
@@ -1209,7 +1209,7 @@ bool gc_memory_card_unplug(void) {
     if (!memcard_running)
         return true;
     if (card_wanted) {
-        if (mmceman_cmd || gc_cardman_is_sd_mode())
+        if (mmceman_cmd || gc_mmceman_block_is_exclusive())
             return false;
         card_wanted = false;
     }

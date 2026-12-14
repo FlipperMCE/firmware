@@ -38,7 +38,6 @@
 #include "mmceman/gc_mmceman_block_commands.h"
 #include "sd.h"
 #include "device_mode.h"
-#include "gecko_mode.h"
 #include "usb_gecko.h"
 #include "usbgecko/usbgecko.h"
 
@@ -84,7 +83,6 @@ static enum {
     UI_STATE_SDGECKO,
     UI_STATE_USBGECKO,
     UI_STATE_USB_STORAGE,
-    UI_STATE_USB_ERROR,
 } ui_state;
 static int current_progress;
 static int displayed_progress = -1;
@@ -328,6 +326,10 @@ static int home_state(void) {
     if (gecko_starting)
         return gecko_state(starting_mode);
     const device_mode_t mode = device_mode_get();
+    if (mode == DEVICE_MODE_MMCE_EXCLUSIVE)
+        return UI_STATE_SD_MODE;
+    if (mode == DEVICE_MODE_USB_STORAGE)
+        return UI_STATE_USB_STORAGE;
     return device_mode_is_gecko(mode) ? gecko_state(mode) : UI_STATE_MAIN;
 }
 
@@ -956,17 +958,16 @@ void gui_do_gc_card_switch(void) {
     show(UI_STATE_SWITCHING);
 }
 
-/* Core 0, between the SD accesses it makes for the console */
-void gui_activate_sd_mode(void) {
-    ui_label_set_size(exclusive_screen.status, ICON_SD " ", sd_sector_count());
-    update_exclusive_screen(true);
-    oled_update_last_action_time();
-    ui_state = UI_STATE_SD_MODE;
-}
-
 /* The target's own screen while the device reads as removed: a gecko
- * screen without figures yet, or the loading screen before the card loads */
+ * screen without figures yet, or the loading screen before the card loads.
+ * Exclusive access and USB storage show theirs once they run. */
 void gui_mode_switching(device_mode_t target) {
+    if (device_mode_get() == DEVICE_MODE_USB_STORAGE) {
+        input_wait_button_release();
+        gui_menu_set_usb_status("");
+    }
+    if (target == DEVICE_MODE_MMCE_EXCLUSIVE || target == DEVICE_MODE_USB_STORAGE)
+        return;
     if (device_mode_is_gecko(target)) {
         counter_screen_t *cs = device_mode_is_usbgecko(target) ? &usbgecko_screen : &sdgecko_screen;
         lv_label_set_text_static(cs->status, "");
@@ -1003,53 +1004,51 @@ void gui_mode_error(const char *text) {
     oled_update_last_action_time();
 }
 
-void gui_mode_refused(void) {
+void gui_mode_refused(device_mode_t target) {
     gecko_starting = false;
-    gui_menu_set_mode(DEVICE_MODE_MC);
+    gui_menu_set_mode(device_mode_get());
+    if (target == DEVICE_MODE_USB_STORAGE) {
+        gui_menu_set_usb_status("Busy"); /* stays on the menu */
+        return;
+    }
     gui_request_refresh();
-    show(UI_STATE_MAIN);
-}
-
-void gui_mode_activate(void) {
-    const device_mode_t mode = device_mode_get();
-    input_flush();
-    gui_menu_set_mode(mode);
-    gecko_starting = false;
-    ui_set_visible(sdgecko_screen.menu, true);
-    ui_set_visible(usbgecko_screen.menu, true);
-    if (device_mode_is_usbgecko(mode))
-        update_usbgecko_screen(true);
-    else
-        update_sdgecko_screen(true);
-    oled_update_last_action_time();
     show(home_state());
 }
 
-void gui_usb_storage_activate(void) {
-    gui_menu_set_usb_status("");
-    input_flush();
-    lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
-    remove_splash_version();
-    splash_load_usb();
-    lv_obj_invalidate(scr_splash);
-    ui_state = UI_STATE_USB_STORAGE;
-}
-
-void gui_usb_storage_denied(void) {
-    gui_menu_set_usb_status("Busy");
-}
-
-void gui_usb_storage_error(void) {
-    progress_show_error("SD remount failed");
-    ui_state = UI_STATE_USB_ERROR;
-}
-
-void gui_usb_storage_leave(void) {
-    input_wait_button_release();
-    gui_menu_set_usb_status("");
-    progress_show_bar();
-    gui_request_refresh();
-    ui_state = UI_STATE_SWITCHING;
+void gui_mode_started(device_mode_t mode) {
+    gecko_starting = false;
+    gui_menu_set_mode(mode);
+    oled_update_last_action_time();
+    switch (mode) {
+        case DEVICE_MODE_MC:
+            /* The card's loading screen leads to the main screen */
+            gui_request_refresh();
+            return;
+        case DEVICE_MODE_MMCE_EXCLUSIVE:
+            ui_label_set_size(exclusive_screen.status, ICON_SD " ", sd_sector_count());
+            update_exclusive_screen(true);
+            ui_state = UI_STATE_SD_MODE;
+            return;
+        case DEVICE_MODE_USB_STORAGE:
+            gui_menu_set_usb_status("");
+            input_flush();
+            lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
+            remove_splash_version();
+            splash_load_usb();
+            lv_obj_invalidate(scr_splash);
+            ui_state = UI_STATE_USB_STORAGE;
+            return;
+        default:
+            input_flush();
+            ui_set_visible(sdgecko_screen.menu, true);
+            ui_set_visible(usbgecko_screen.menu, true);
+            if (device_mode_is_usbgecko(mode))
+                update_usbgecko_screen(true);
+            else
+                update_sdgecko_screen(true);
+            show(home_state());
+            return;
+    }
 }
 
 
@@ -1068,7 +1067,6 @@ static void gui_update_state() {
                 ui_goto_screen(scr_main);
                 break;
             case UI_STATE_SWITCHING:
-            case UI_STATE_USB_ERROR:
                 ui_goto_screen(scr_card_switch);
                 break;
             case UI_STATE_MENU:
@@ -1091,7 +1089,7 @@ static void gui_update_state() {
 }
 
 void gui_task(void) {
-    if (ui_state == UI_STATE_USB_STORAGE || ui_state == UI_STATE_USB_ERROR) {
+    if (ui_state == UI_STATE_USB_STORAGE) {
         gui_update_state();
         oled_update_last_action_time();
         gui_tick();

@@ -20,7 +20,6 @@
 #include "mmceman/gc_mmceman.h"
 #include "sd.h"
 #include "sdgecko/sdgecko.h"
-#include "gecko_mode.h"
 #include "usb_session.h"
 #include "usbgecko/usbgecko.h"
 #if USBGECKO_FTDI
@@ -207,6 +206,7 @@ static const char *mode_name(device_mode_t mode) {
         case DEVICE_MODE_USBGECKO: return "USB Gecko";
         case DEVICE_MODE_USBGECKO_FTDI: return "USB Gecko (FTDI)";
         case DEVICE_MODE_USB_STORAGE: return "USB Storage";
+        case DEVICE_MODE_MMCE_EXCLUSIVE: return "MMCE Exclusive";
         default: return "Memory Card";
     }
 }
@@ -365,10 +365,16 @@ static void cmd_ls(const char *path) {
 }
 
 static void cmd_status(void) {
+    if (device_mode_switching()) {
+        const device_mode_t target = device_mode_requested();
+        if (device_mode_is_gecko(target))
+            printf(target == DEVICE_MODE_SDGECKO ? "mode=sdgecko switching\n" : "mode=usbgecko switching\n");
+        else
+            printf("Busy: switching modes\n");
+        return;
+    }
     const device_mode_t mode = device_mode_get();
-    if (device_mode_is_gecko(mode) && !gecko_mode_running()) {
-        printf(mode == DEVICE_MODE_SDGECKO ? "mode=sdgecko switching\n" : "mode=usbgecko switching\n");
-    } else if (device_mode_is_usbgecko(mode)) {
+    if (device_mode_is_usbgecko(mode)) {
         usbgecko_status_t st;
         usbgecko_get_status(&st);
         printf("mode=usbgecko from_gc=%lu to_gc=%lu\n", (unsigned long)st.bytes_from_gc,
@@ -378,6 +384,8 @@ static void cmd_status(void) {
         sdgecko_get_status(&st);
         printf("mode=sdgecko sectors=%lu read=%lu written=%lu write_errors=%lu\n", (unsigned long)st.sectors,
                (unsigned long)st.blocks_read, (unsigned long)st.blocks_written, (unsigned long)st.write_errors);
+    } else if (mode == DEVICE_MODE_MMCE_EXCLUSIVE) {
+        printf("mode=exclusive\n");
     } else if (!gc_mmceman_ready()) {
         print_busy();
     } else {
@@ -422,12 +430,13 @@ static void cmd_mode(device_mode_t target) {
             printf("Set Mode: %s\n", mode_name(target));
             break;
     }
-    /* From memory card mode it waits until the console has left the card
-     * alone for 100 ms and every write is flushed */
+    /* Memory card mode switches once the console leaves the card alone and
+     * every write is saved, or gives up after 3 s */
     if (!device_mode_request(target))
-        printf(mode == DEVICE_MODE_USB_STORAGE ? "Busy: eject the USB drive first\n"
-               : mode == DEVICE_MODE_MC        ? "Busy: the console is using the card, try again\n"
-                                               : "Busy: card operation in progress\n");
+        printf(device_mode_switching()                ? "Busy: switching modes\n"
+               : mode == DEVICE_MODE_USB_STORAGE      ? "Busy: eject the USB drive first\n"
+               : mode == DEVICE_MODE_MMCE_EXCLUSIVE   ? "Busy: the console has exclusive access to the SD card\n"
+                                                      : "Busy: card operation in progress\n");
 }
 
 /* What each mode allows besides help, version and reset */
@@ -443,10 +452,10 @@ static bool allowed(const serial_input_cmd_data_t *cmd_data, device_mode_t mode)
         case SERIAL_INPUT_CMD_STATUS:
             return mode != DEVICE_MODE_USB_STORAGE;
         case SERIAL_INPUT_CMD_MODE:
-            /* USB storage only goes back (eject, or retry a failed remount) */
-            return mode != DEVICE_MODE_USB_STORAGE || cmd_data->mode == DEVICE_MODE_MC;
+            return true; /* cmd_mode() says why a switch cannot start */
         default:
-            return mode == DEVICE_MODE_MC;
+            /* Card and file commands: not while the microSD changes hands */
+            return mode == DEVICE_MODE_MC && !device_mode_switching();
     }
 }
 
@@ -455,6 +464,10 @@ static void execute_command(const serial_input_cmd_data_t *cmd_data) {
     if (!allowed(cmd_data, mode)) {
         if (mode == DEVICE_MODE_USB_STORAGE)
             printf("Busy: USB storage owns the SD card\n");
+        else if (mode == DEVICE_MODE_MMCE_EXCLUSIVE)
+            printf("Busy: the console has exclusive access to the SD card\n");
+        else if (device_mode_switching())
+            printf("Busy: switching modes\n");
         else
             printf("Busy: %s mode is running; set mode gc to leave\n", mode_name(mode));
         return;
@@ -553,9 +566,8 @@ static void submit_line(void) {
     in_len = 0;
     in_buffer[0] = '\0';
 
-    const device_mode_t mode = device_mode_get();
     execute_command(&cmd_data);
-    if (device_mode_get() != mode && cmd_data.cmd == SERIAL_INPUT_CMD_MODE) {
+    if (device_mode_switching() && cmd_data.cmd == SERIAL_INPUT_CMD_MODE) {
         /* The port may re-enumerate: a fresh prompt once a terminal opens it */
         prompt_started = false;
         return;

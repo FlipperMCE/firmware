@@ -73,7 +73,7 @@ static bool select_game(const char *requested_id, uint16_t channel) {
 
 bool gc_mmceman_storage_idle(void) {
     return mmceman_cmd == 0 && gc_cardman_is_idle() && !gc_cardman_needs_update() &&
-           !gc_cardman_is_sd_mode() && gc_mmceman_block_idle() &&
+           !gc_mmceman_block_is_exclusive() && gc_mmceman_block_idle() &&
            !gc_mc_data_interface_write_occured() && !gc_dirty_activity;
 }
 
@@ -122,7 +122,9 @@ bool gc_mmceman_select_game(const char *game_id, uint16_t channel) {
 }
 
 void gc_mmceman_task(void) {
-    if ((mmceman_cmd != 0) && (!gc_mc_data_interface_write_occured())) {
+    /* The access mode request is the device mode's (gc.c) */
+    if (mmceman_cmd != 0 && mmceman_cmd != MMCEMAN_CMDS_SET_ACCESS_MODE
+        && !gc_mc_data_interface_write_occured()) {
         atomic_thread_fence(memory_order_acquire);
         switch (mmceman_cmd) {
             case MMCEMAN_CMDS_SET_CARD:
@@ -143,31 +145,13 @@ void gc_mmceman_task(void) {
                 break;
             }
 
-            case MMCEMAN_CMDS_SET_ACCESS_MODE:
-                if (gc_cardman_set_sd_mode(mmceman_mode)) {
-                    if (mmceman_mode) {
-                        gc_mmceman_block_reset_status();
-                        gui_activate_sd_mode();
-                    } else {
-                        const char *game_id;
-                        const char *region;
-                        game_db_get_current_id(&game_id, &region);
-                        if (game_id && region)
-                            gc_cardman_set_gameid(game_id, region, 0);
-                    }
-                } else {
-                    log(LOG_ERROR, "%s: SD access mode transition failed\n", __func__);
-                }
-                break;
-
             default: break;
         }
 
-        atomic_thread_fence(memory_order_release);
-        mmceman_cmd = 0;
+        gc_mmceman_ack();
     }
 
-    /* The card leaves the bus while the next one loads. gc_task() keeps
+    /* The card leaves the bus while the next one loads. Memory card mode keeps
      * serving MMCE block requests until it has. */
     if (card_unplugged_until) {
         if (time_us_64() >= card_unplugged_until) {
@@ -178,6 +162,7 @@ void gc_mmceman_task(void) {
         }
     } else if (card_unplugging
         || (gc_cardman_needs_update()
+            && !gc_mmceman_block_is_exclusive()
             && gc_cardman_is_idle()
             && (mmceman_switching_timeout < time_us_64())
             && !input_is_any_down())) {

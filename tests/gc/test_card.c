@@ -18,7 +18,6 @@ static struct {
 } channels[7];
 static uint32_t now, sel_irq;
 static bool irq_masked, pio_enabled, select_irq_enabled, pins[32], dirty_locked;
-static bool console_raw;
 static unsigned sector_reads, sector_writes;
 static uint32_t fail_read_sector, fail_write_sector;
 static bool cancel_read_in_flight;
@@ -57,8 +56,7 @@ static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled) {
     select_irq_enabled = enabled;
 }
 
-bool gc_cardman_is_sd_mode(void) { return console_raw; }
-bool gc_cardman_is_accessible(void) { return !console_raw; }
+bool gc_cardman_is_accessible(void) { return !gc_mmceman_block_is_exclusive(); }
 bool gc_cardman_needs_update(void) { return false; }
 static bool cardman_idle = true;
 int unlock_stage; /* gc_unlock.c */
@@ -74,7 +72,7 @@ bool sd_read_sector_timeout(uint32_t sector, uint8_t *buf, uint32_t timeout_ms) 
 }
 
 bool sd_write_sector_timeout(uint32_t sector, const uint8_t *buf, uint32_t timeout_ms) {
-    assert(console_raw && timeout_ms > 0 && !irq_masked && buf[0] == (uint8_t)sector);
+    assert(gc_mmceman_block_is_exclusive() && timeout_ms > 0 && !irq_masked && buf[0] == (uint8_t)sector);
     sector_writes++;
     return sector != fail_write_sector;
 }
@@ -457,9 +455,9 @@ static void test_idle_exit(void) {
     mmceman_cmd = 1;
     assert(!exit_at_idle());
     mmceman_cmd = 0;
-    console_raw = true;
+    gc_mmceman_block_set_exclusive(true);
     assert(!exit_at_idle());
-    console_raw = false;
+    gc_mmceman_block_set_exclusive(false);
     assert(gc_mmceman_block_request_read_sector(8, 1));
     assert(!exit_at_idle());
     gc_mmceman_block_cancel();
@@ -505,9 +503,9 @@ static void expire_idle_exit(void) {
 static void test_exit_handshake(void) {
     memcard_running = true;
     on_spin = NULL;
-    console_raw = true;
+    gc_mmceman_block_set_exclusive(true);
     assert(!gc_memory_card_exit() && memcard_running);
-    console_raw = false;
+    gc_mmceman_block_set_exclusive(false);
     assert(gc_mmceman_block_request_read_sector(8, 1));
     assert(!gc_memory_card_exit() && memcard_running);
     gc_mmceman_block_cancel();
@@ -671,7 +669,7 @@ static void test_block_writes(void) {
     assert(!gc_mmceman_block_write_buffer() && !gc_mmceman_block_write_data());
     assert(sector_writes == 0);
 
-    console_raw = true;
+    gc_mmceman_block_set_exclusive(true);
     fail_write_sector = 71;
     on_spin = gc_mmceman_block_task;
     /* A new request replaces one the host gave up on, both ways */
@@ -697,7 +695,7 @@ static void test_block_writes(void) {
 static void finish_readonly_transition(void) {
     assert(mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE && mmceman_mode == 0);
     assert(gc_mmceman_block_idle() && !gc_mmceman_block_write_buffer() && !block_buffer);
-    console_raw = false;
+    gc_mmceman_block_set_exclusive(false);
     mmceman_cmd = 0;
 }
 
@@ -707,7 +705,7 @@ static void deselect_readonly(void) {
 }
 
 static void test_readonly_cancels_blocks(void) {
-    assert(console_raw && !gc_mmceman_block_idle());
+    assert(gc_mmceman_block_is_exclusive() && !gc_mmceman_block_idle());
     pio_enabled = true;
     select_again();
     initial_rx_level = 0;
@@ -716,7 +714,7 @@ static void test_readonly_cancels_blocks(void) {
     int_fifo = false;
     on_spin = deselect_readonly;
     mc_block_set_accessmode();
-    assert(!console_raw && mce_interrupt_pending && int_fifo && gc_mmceman_block_idle());
+    assert(!gc_mmceman_block_is_exclusive() && mce_interrupt_pending && int_fifo && gc_mmceman_block_idle());
     assert(!gc_mmceman_block_write_buffer() && sector_writes == 2);
 }
 

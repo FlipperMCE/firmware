@@ -1,6 +1,5 @@
 #include "gc_mmceman_block_commands.h"
 
-#include "gc_cardman.h"
 #include "pico/critical_section.h"
 #include "pico.h"
 #include "sd.h"
@@ -30,6 +29,8 @@ static struct {
 } sd_write_op;
 
 static critical_section_t sd_ops_crit;
+
+volatile bool gc_mmceman_block_exclusive;
 
 /* Core 0 only */
 static gc_mmceman_block_status_t block_status;
@@ -96,7 +97,7 @@ bool __time_critical_func(gc_mmceman_block_request_write_sector)(uint32_t sector
         return false;
 
     critical_section_enter_blocking(&sd_ops_crit);
-    bool accepted = gc_cardman_is_sd_mode();
+    bool accepted = gc_mmceman_block_is_exclusive();
     if (accepted) {
         /* Replaces a request the host gave up on, as a new read does. */
         cancel_read();
@@ -114,7 +115,7 @@ uint8_t *__time_critical_func(gc_mmceman_block_write_buffer)(void) {
 
 bool __time_critical_func(gc_mmceman_block_write_data)(void) {
     critical_section_enter_blocking(&sd_ops_crit);
-    bool accepted = gc_cardman_is_sd_mode() && sd_write_op.remaining != 0;
+    bool accepted = gc_mmceman_block_is_exclusive() && sd_write_op.remaining != 0;
     if (accepted)
         sd_write_op.requested = true;
     critical_section_exit(&sd_ops_crit);

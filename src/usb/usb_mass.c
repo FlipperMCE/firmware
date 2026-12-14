@@ -2,103 +2,41 @@
 
 #include <stdio.h>
 
-#include "device_mode.h"
-#include "gc.h"
-#include "gui.h"
 #include "sd.h"
 #include "serial_input.h"
 #include "usb_session.h"
 #include "usb_storage.h"
 
-static enum {
-    GC_RUNNING,
-    STOPPING_CARD,
-    USB_STORAGE,
-    MOUNT_FAILED,
-    REMOUNT_REQUESTED,
-} state;
+/* The microSD as a USB drive until the computer ejects it */
 
-static uint32_t sectors; /* read while mounted: unmounting ends the card */
-
-bool usb_mass_enter(void) {
-    sectors = sd_sector_count();
-    if (!sectors)
+static bool init(void) {
+    const uint32_t sectors = sd_sector_count(); /* while mounted */
+    if (!sectors || !sd_unmount_checked()) {
+        puts("ERR SD card busy, no USB storage");
         return false;
-    state = STOPPING_CARD;
-    return true;
-}
-
-bool usb_mass_retry_mount(void) {
-    if (state != MOUNT_FAILED)
-        return false;
-    state = REMOUNT_REQUESTED;
-    return true;
-}
-
-static void back_to_gc(void) {
-    state = GC_RUNNING;
-    device_mode_set(DEVICE_MODE_MC);
-}
-
-static void remount_card(void) {
-    usb_session_disconnect();
-    serial_input_reset();
-    bool mounted = gc_reclaim();
-    usb_session_set_profile(USB_PROFILE_SERIAL);
-    if (mounted) {
-        /* Keep the current card and channel even when Card Restore is off. */
-        gui_usb_storage_leave();
-        gc_resume();
-        back_to_gc();
-    } else {
-        gui_usb_storage_error();
-        state = MOUNT_FAILED;
     }
-}
-
-static void start_export(void) {
     if (!usb_storage_begin(sectors)) {
-        remount_card();
-        return;
+        device_mode_remount_sd();
+        return false;
     }
-    gui_usb_storage_activate();
     serial_input_reset();
     usb_session_set_profile(USB_PROFILE_STORAGE);
-    state = USB_STORAGE;
+    return true;
 }
 
-static void stop_card(void) {
-    switch (gc_release()) {
-        case GC_HANDOFF_BUSY:
-            return;
-        case GC_HANDOFF_FAILED:
-            puts("ERR memory card busy or not saved, staying in memory card mode");
-            gui_usb_storage_denied();
-            back_to_gc();
-            return;
-        case GC_HANDOFF_DONE:
-            start_export();
-            return;
-    }
+static bool task(void) {
+    if (!usb_storage_ejected())
+        return true;
+    device_mode_next(DEVICE_MODE_MC);
+    return false;
 }
 
-void usb_mass_task(void) {
-    switch (state) {
-        case GC_RUNNING:
-            break;
-        case STOPPING_CARD:
-            stop_card();
-            break;
-        case USB_STORAGE:
-            if (usb_storage_ejected()) {
-                usb_storage_end();
-                remount_card();
-            }
-            break;
-        case REMOUNT_REQUESTED:
-            remount_card();
-            break;
-        case MOUNT_FAILED:
-            break;
-    }
+static void deinit(void) {
+    usb_storage_end();
+    usb_session_disconnect();
+    serial_input_reset();
+    device_mode_remount_sd();
+    usb_session_set_profile(USB_PROFILE_SERIAL);
 }
+
+const run_mode_t usb_storage_mode = {"USB Storage", false, init, task, deinit};

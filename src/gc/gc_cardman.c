@@ -64,7 +64,7 @@ static uint32_t cardprog_pos;
 
 static gc_cardman_state_t cardman_state;
 
-static volatile enum { CARDMAN_CREATE, CARDMAN_OPEN, CARDMAN_IDLE, CARDMAN_SD } cardman_operation;
+static volatile enum { CARDMAN_CREATE, CARDMAN_OPEN, CARDMAN_IDLE } cardman_operation;
 
 static void update_encoding(void) {
     switch (cardman_state) {
@@ -575,42 +575,23 @@ void gc_cardman_open(void) {
 }
 
 /* Core 1 has either exited or is waiting in SET_ACCESS_MODE. */
-static bool close_image(bool unmount) {
-    if (!unmount && !open_path[0])
+bool gc_cardman_close(void) {
+    if (!open_path[0])
         return true;
 
     reopen_image();
-    if ((open_path[0] && gc_cardman_fd < 0)
-        || !gc_mc_data_interface_flush() || !sd_sync_cache())
+    if (gc_cardman_fd < 0 || !gc_mc_data_interface_flush() || !sd_sync_cache())
         return false;
 
-    if (gc_cardman_fd >= 0) {
-        bool closed = sd_close(gc_cardman_fd) == 0;
-        gc_cardman_fd = -1;
-        if (!closed) {
-            reopen_image();
-            return false;
-        }
-    }
-    if (unmount && !sd_unmount_checked()) {
+    bool closed = sd_close(gc_cardman_fd) == 0;
+    gc_cardman_fd = -1;
+    if (!closed) {
         reopen_image();
         return false;
     }
 
     open_path[0] = '\0';
     return true;
-}
-
-bool gc_cardman_close(void) {
-    return close_image(false);
-}
-
-bool gc_cardman_release_sd(void) {
-    return close_image(true);
-}
-
-bool gc_cardman_reclaim_sd(void) {
-    return sd_sync_device() && sd_remount();
 }
 
 bool gc_cardman_set_channel(uint16_t chan_num) {
@@ -789,22 +770,8 @@ bool gc_cardman_is_idle(void) {
     return cardman_operation == CARDMAN_IDLE;
 }
 
-bool __time_critical_func(gc_cardman_is_sd_mode)(void) {
-    return cardman_operation == CARDMAN_SD;
-}
-
-bool gc_cardman_set_sd_mode(bool sd_mode) {
-    if (sd_mode) {
-        if (!gc_cardman_release_sd())
-            return false;
-        cardman_operation = CARDMAN_SD;
-    } else {
-        if (!gc_cardman_reclaim_sd())
-            return false;
-        needs_update = true;
-        cardman_operation = CARDMAN_IDLE;
-    }
-    return true;
+void gc_cardman_request_reload(void) {
+    needs_update = true;
 }
 
 void gc_cardman_init(void) {

@@ -30,7 +30,6 @@ static size_t test_strlcpy(char *dest, const char *src, size_t size) {
 #define strlcpy test_strlcpy
 bool input_is_any_down(void);
 void gui_request_refresh(void);
-void gui_activate_sd_mode(void);
 void gc_open_card(void);
 #include "../../src/gc/gc_cardman.c"
 #include "../../src/gc/mmceman/gc_mmceman.c"
@@ -149,8 +148,8 @@ void gc_open_card(void) {
 
 bool input_is_any_down(void) { return false; }
 void gui_request_refresh(void) {}
-void gui_activate_sd_mode(void) {}
 void gc_mmceman_block_reset_status(void) {}
+volatile bool gc_mmceman_block_exclusive;
 bool settings_get_gc_game_id(void) { return true; }
 bool settings_get_gc_card_restore(void) { return true; }
 void settings_get_gc_last_card(uint8_t *state, int *card, int *chan, char *folder) {
@@ -298,32 +297,20 @@ static void test_normal_switch(void) {
     assert(card_switches == 1 && image_reopens == 3 && closes == 2);
 }
 
-static void test_raw_handoff(void) {
+/* MMCE exclusive mode: the image is closed while the console owns the
+ * microSD, and reloaded when it gives it back */
+static void test_exclusive_handoff(void) {
     open_old_image();
-    unmounted = false;
-    assert(!gc_cardman_set_sd_mode(true));
-    assert(gc_cardman_is_idle() && gc_cardman_is_accessible() && mounted && gc_cardman_fd == 3);
-    assert(strcmp(open_path, old_image) == 0);
-    assert(gc_cardman_is_segment_available(17));
-
-    unmounted = true;
-    assert(gc_cardman_set_sd_mode(true));
-    assert(gc_cardman_is_sd_mode() && !mounted && !gc_cardman_is_accessible());
-
-    remounted = false;
-    assert(!gc_cardman_set_sd_mode(false));
-    assert(gc_cardman_is_sd_mode() && !mounted && !gc_cardman_is_accessible());
-
-    remounted = true;
-    assert(gc_cardman_set_sd_mode(false));
-    assert(gc_cardman_is_idle() && mounted && gc_cardman_needs_update());
-    assert(!gc_cardman_is_accessible());
+    assert(gc_cardman_close());
+    assert(gc_cardman_fd == -1 && gc_cardman_close());
+    gc_cardman_request_reload();
+    assert(gc_cardman_needs_update());
 }
 
 int main(void) {
     test_create_image_offsets();
     test_channel_switches();
     test_normal_switch();
-    test_raw_handoff();
+    test_exclusive_handoff();
     puts("GameCube card persistence tests passed");
 }
