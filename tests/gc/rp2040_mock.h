@@ -82,6 +82,15 @@ static void gc_dirty_lock(void);
 static void gc_dirty_unlock(void);
 static void gc_dirty_mark(uint32_t segment);
 
+/* Timer alarm: the tests arm it through timer_hw and fire it by hand */
+typedef struct { uint32_t timerawh, timerawl, alarm[4], armed, intr, inte; } mock_timer_t;
+static mock_timer_t mock_timer;
+#define timer_hw (&mock_timer)
+#define TIMER_IRQ_0 0
+#define hw_set_bits(reg, mask) (*(reg) |= (mask))
+#define hw_clear_bits(reg, mask) (*(reg) &= ~(mask))
+#define hardware_alarm_claim_unused(...) 0
+#define hardware_alarm_unclaim(...) ((void)0)
 #define critical_section_init(crit) ((void)(crit))
 #define critical_section_deinit(crit) ((void)(crit))
 #define get_core_num() 1u

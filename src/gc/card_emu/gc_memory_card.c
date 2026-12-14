@@ -61,8 +61,9 @@ static uint8_t _;
  */
 static volatile bool memcard_running, exiting;
 static volatile bool card_wanted, card_present;
-/* Power-on: the image is still loading, see mc_pre_loop() */
-static volatile bool booting;
+/* From a command's first byte until its transaction has ended, see
+ * gc_receiveFirst() */
+static bool transaction_open;
 
 /*
  * The INT line (active low) is driven by the int_driver state machine, see
@@ -72,13 +73,13 @@ static volatile bool booting;
  *   next MMCE command that a sector waits),
  * - memory card: an erase/write completes, while the host enabled it (0x81).
  *   Clear Status (0x89) only clears the status register's error bits.
- * Erase/write complete after a delay: the card reads busy until then
- * (completion_scheduled, see schedule_completion()).
+ * Erase/write complete after a delay: the card reads busy until a timer
+ * alarm completes them (completion_scheduled, see schedule_interrupt()).
  */
 static bool mce_interrupt_pending;
-static bool completion_scheduled;
-static uint32_t completion_deadline;
+static volatile bool completion_scheduled;
 static uint8_t completion_result;
+static uint completion_alarm;
 
 /* Sector of the MMCE block read waiting to be sent, and whether the block
  * read DMA is set up for it (see mc_block_dma_setup()) */
@@ -288,39 +289,45 @@ uint8_t __time_critical_func(gc_receive)(uint8_t *cmd) {
     return RECEIVE_OK;
 }
 
-static bool between_commands(void);
+static bool presence_change(void);
 
 /*
  * The next command's first byte: waits for the end of the last transaction
  * (the host may keep the card selected, e.g. switched off mid-transaction),
- * drops what its handler left unread, then waits for the select. Does the
- * work that waits for a command boundary meanwhile (between_commands()).
- * RECEIVE_EXIT once booting is done, RECEIVE_RESET for a transaction without
- * bytes.
+ * drops what its handler left unread, then waits for the select.
+ * RECEIVE_EXIT when the card can be plugged or unplugged meanwhile
+ * (presence_change(), see card_presence()): call again afterwards to go on
+ * waiting. RECEIVE_RESET for a transaction without bytes.
  */
 uint8_t __time_critical_func(gc_receiveFirst)(uint8_t *cmd) {
-    uint32_t irq_state = save_and_disable_interrupts();
-    /* The handler returned after the deselect: drop the rest of its transaction */
-    if (reset)
-        drop_rx();
-    rx_done = true;
-    restore_interrupts(irq_state);
-    while (!reset) {
-        if (between_commands())
-            return RECEIVE_EXIT;
-    }
+    if (transaction_open) {
+        uint32_t irq_state = save_and_disable_interrupts();
+        /* The handler returned after the deselect: drop the rest of its transaction */
+        if (reset)
+            drop_rx();
+        rx_done = true;
+        restore_interrupts(irq_state);
+        while (!reset) {
+            if (presence_change())
+                return RECEIVE_EXIT;
+        }
 
-    irq_state = save_and_disable_interrupts();
-    reset = 0;
-    rx_done = false;
-    restore_interrupts(irq_state);
+        irq_state = save_and_disable_interrupts();
+        reset = 0;
+        rx_done = false;
+        restore_interrupts(irq_state);
+        transaction_open = false;
+    }
 
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
-        if (between_commands())
+        if (presence_change())
             return RECEIVE_EXIT;
-        if (reset)
+        if (reset) {
+            transaction_open = true;
             return RECEIVE_RESET;
+        }
     }
+    transaction_open = true;
     (*cmd) = (uint8_t)pio_sm_get(pio0, cmd_reader.sm);
     return RECEIVE_OK;
 }
@@ -370,23 +377,29 @@ static void __time_critical_func(raise_interrupt)(void) {
         pio_sm_put(pio0, int_driver.sm, 0);
 }
 
-/* Completes a scheduled erase/write; called from the loops that wait for
- * the host */
-static void __time_critical_func(service_completion)(void) {
-    if (completion_scheduled && (int32_t)(time_us_32() - completion_deadline) >= 0) {
-        completion_scheduled = false;
-        card_state = (card_state & (uint8_t)~CARD_BUSY) | CARD_READY | completion_result;
-        if (interrupt_enable & 0x01)
-            raise_interrupt();
-    }
+/* Completes an erase/write: the completion alarm's IRQ on Core 1, or
+ * schedule_interrupt() right away */
+static void __time_critical_func(trigger_scheduled_interrupt)(void) {
+    timer_hw->intr = 1u << completion_alarm;
+    card_state = (card_state & (uint8_t)~CARD_BUSY) | CARD_READY | completion_result;
+    completion_scheduled = false;
+    if (interrupt_enable & 0x01)
+        raise_interrupt();
 }
 
-static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t delay_us) {
-    card_state = (card_state & (uint8_t)~CARD_READY) | CARD_BUSY;
+/* The card reads busy for delay_us, then the erase/write completes with
+ * result and INT (while enabled, 0x81) */
+static void __time_critical_func(schedule_interrupt)(uint8_t result, uint32_t delay_us) {
     completion_result = result;
-    completion_deadline = time_us_32() + delay_us;
+    if (!delay_us) {
+        trigger_scheduled_interrupt();
+        return;
+    }
+    uint32_t irq_state = save_and_disable_interrupts();
+    card_state = (card_state & (uint8_t)~CARD_READY) | CARD_BUSY;
     completion_scheduled = true;
-    service_completion();
+    timer_hw->alarm[completion_alarm] = time_us_32() + delay_us;
+    restore_interrupts(irq_state);
 }
 
 /* MMCE: the result is ready once the host has deselected */
@@ -442,39 +455,32 @@ static void __time_critical_func(plug_card)(void) {
 }
 
 /*
- * Called between commands: follows card_wanted. Unplugs with no erase/write
- * busy, no MMCE command waiting for Core 0 and no MMCE block transfer under
- * way (its next command could not reach the card), plugs once the card has
- * loaded. With no command bytes waiting: a host that checks presence after
- * sending knows its command arrived.
+ * Whether the card can follow card_wanted now, between commands. Unplugs
+ * with no erase/write busy, no MMCE command waiting for Core 0 and no MMCE
+ * block transfer under way (its next command could not reach the card), and
+ * with no command bytes waiting: a host that checks presence after sending
+ * knows its command arrived. Plugs once the card has loaded.
  */
-static void __time_critical_func(card_presence)(void) {
+static bool __time_critical_func(presence_change)(void) {
     if (card_present == card_wanted)
-        return;
-    if (card_present && (completion_scheduled || mmceman_cmd || block_buffer || !gc_mmceman_block_idle()))
-        return;
+        return false;
+    if (!card_present)
+        return gc_cardman_is_idle();
+    return !completion_scheduled && !mmceman_cmd && !block_buffer && gc_mmceman_block_idle()
+        && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm);
+}
 
-    if (card_present && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
+static void __time_critical_func(card_presence)(void) {
+    if (!presence_change())
+        return;
+    if (card_present) {
         psram_wait_for_dma(); /* Core 1 may be stopped once off the bus */
         card_present = false;
         gpio_put(PIN_MC_CONNECTED, 0);
-    } else if (!card_present && gc_cardman_is_idle()) {
+    } else {
         card_present = true;
         plug_card();
     }
-}
-
-/*
- * Work that waits for a command boundary, while the host leaves the card
- * alone. Booting: true once the image has loaded. Then: erase/write
- * completion, unplug and plug.
- */
-static bool __time_critical_func(between_commands)(void) {
-    if (booting)
-        return gc_cardman_is_idle() && gc_mmceman_block_idle();
-    service_completion();
-    card_presence();
-    return false;
 }
 
 /* ------------------------------------------------------- memory card commands */
@@ -575,7 +581,7 @@ static void __time_critical_func(gc_mc_write)(void) {
     wait_for_deselect();
 
     bool written = gc_mc_data_interface_write_mc(offset_u32, data, sizeof(data));
-    schedule_completion(written ? CARD_WRITE_DONE : CARD_PROGRAM_ERROR,
+    schedule_interrupt(written ? CARD_WRITE_DONE : CARD_PROGRAM_ERROR,
                         gc_cardman_get_card_enc() ? 1000 : 0);
 }
 
@@ -592,7 +598,7 @@ static void __time_critical_func(mc_erase_sector)(void) {
 
     uint32_t offset_u32 = (page[1] << 17) | (page[0] << 9);
     bool erased = gc_mc_data_interface_erase(offset_u32);
-    schedule_completion(erased ? CARD_WRITE_DONE : CARD_ERASE_ERROR, 1000);
+    schedule_interrupt(erased ? CARD_WRITE_DONE : CARD_ERASE_ERROR, 1000);
 }
 
 
@@ -781,10 +787,8 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
     if (exclusive != gc_mmceman_block_is_exclusive()) {
         mmceman_mode = exclusive;
         gc_mmceman_post(MMCEMAN_CMDS_SET_ACCESS_MODE);
-        while (mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE) {
-            service_completion();
+        while (mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE)
             tight_loop_contents();
-        }
         atomic_thread_fence(memory_order_acquire);
     }
 
@@ -903,6 +907,8 @@ static void __time_critical_func(mc_main_loop)(void) {
     while (1) {
         cmd = 0;
         res = gc_receiveFirst(&cmd);
+        if (res == RECEIVE_EXIT)
+            card_presence();
         if (res != RECEIVE_OK)
             continue;
 
@@ -914,7 +920,6 @@ static void __time_critical_func(mc_main_loop)(void) {
             sector_ready = mce_interrupt_pending;
             mce_interrupt_pending = false;
         }
-        service_completion();
 
         if (!card_present) {
             mc_no_card_cmd(cmd, sector_ready);
@@ -950,9 +955,13 @@ static void __time_critical_func(mc_main_loop)(void) {
                 gc_mc_respond(0x01); // out byte 3
                 gc_mc_respond(0x01); // out byte 4
                 break;
-            case GC_MC_CLEAR_CARD_STATE_CMD: // Clear card state
+            case GC_MC_CLEAR_CARD_STATE_CMD: { // Clear card state
+                /* not while the completion alarm sets the state */
+                uint32_t irq_state = save_and_disable_interrupts();
                 card_state &= CARD_UNLOCKED | CARD_BUSY | CARD_READY;
+                restore_interrupts(irq_state);
                 break;
+            }
             case GC_MCE_CMD_IDENTIFIER:
                 mc_mce_cmd(sector_ready);
                 break;
@@ -981,10 +990,10 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
     block_dma_ready = false;
 
     /* Power-on: MMCE right away, while the image loads */
-    booting = true;
     int_release();
     pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, true);
     reset_pio();
+    transaction_open = true;
     gpio_put(PIN_MC_CONNECTED, 1);
 
     while (!gc_cardman_is_idle() || !gc_mmceman_block_idle()) {
@@ -994,10 +1003,10 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
     /* Loaded: off the bus for a moment, then the card is plugged
      * (card_presence()), which the console sees as an insertion */
     gpio_put(PIN_MC_CONNECTED, 0);
-    booting = false;
     sleep_ms(10);
     int_release();
     reset_pio();
+    transaction_open = true;
 
     mc_main_loop();
 }
@@ -1014,6 +1023,12 @@ void gc_memory_card_main(void) {
     gpio_set_irq_enabled(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE, true);
     irq_set_exclusive_handler(IO_IRQ_BANK0, card_deselected);
     irq_set_enabled(IO_IRQ_BANK0, true);
+
+    /* Erase/write completion, see schedule_interrupt(). Its IRQ on Core 1. */
+    completion_alarm = (uint)hardware_alarm_claim_unused(true);
+    irq_set_exclusive_handler(TIMER_IRQ_0 + completion_alarm, trigger_scheduled_interrupt);
+    hw_set_bits(&timer_hw->inte, 1u << completion_alarm);
+    irq_set_enabled(TIMER_IRQ_0 + completion_alarm, true);
 
     gpio_set_slew_rate(PIN_GC_DO, GPIO_SLEW_RATE_FAST);
     gpio_set_drive_strength(PIN_GC_DO, GPIO_DRIVE_STRENGTH_12MA);
@@ -1063,6 +1078,12 @@ void gc_memory_card_enter(void) {
 void gc_memory_card_unload(void) {
     irq_remove_handler(IO_IRQ_BANK0, card_deselected);
     gpio_set_irq_enabled(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE, false);
+
+    hw_clear_bits(&timer_hw->inte, 1u << completion_alarm);
+    timer_hw->armed = 1u << completion_alarm;
+    timer_hw->intr = 1u << completion_alarm;
+    irq_remove_handler(TIMER_IRQ_0 + completion_alarm, trigger_scheduled_interrupt);
+    hardware_alarm_unclaim(completion_alarm);
 
     pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
     pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, false);

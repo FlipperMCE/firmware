@@ -393,28 +393,26 @@ static void test_card_completion(void) {
     int_fifo = false;
     int_raises = 0;
     now = UINT32_MAX - 990;
-    schedule_completion(CARD_ERASE_ERROR, 1000);
+    schedule_interrupt(CARD_ERASE_ERROR, 1000);
     assert(card_state == (CARD_BUSY | CARD_UNLOCKED) && !int_raises);
-    now += 999;
-    service_completion();
-    assert(completion_scheduled && !int_raises);
-    now++;
-    service_completion();
+    assert(completion_scheduled && mock_timer.alarm[2] == now + 1000);
+    /* The alarm fires */
+    trigger_scheduled_interrupt();
     assert(!completion_scheduled && int_raises == 1);
     assert(card_state == (CARD_READY | CARD_UNLOCKED | CARD_ERASE_ERROR));
 
     /* A raise still waiting for the select covers the next completion */
     card_state = CARD_READY | CARD_UNLOCKED;
-    schedule_completion(CARD_WRITE_DONE, 0);
+    schedule_interrupt(CARD_WRITE_DONE, 0);
     assert(int_raises == 1 && card_state == (CARD_READY | CARD_UNLOCKED | CARD_WRITE_DONE));
 
     /* Only while the host enabled the interrupt (0x81) */
     int_fifo = false;
     interrupt_enable = 0;
-    schedule_completion(CARD_WRITE_DONE, 0);
+    schedule_interrupt(CARD_WRITE_DONE, 0);
     assert(int_raises == 1 && !int_fifo);
     interrupt_enable = 1;
-    schedule_completion(CARD_WRITE_DONE, 0);
+    schedule_interrupt(CARD_WRITE_DONE, 0);
     assert(int_raises == 2 && int_fifo);
 }
 
@@ -462,6 +460,34 @@ static void test_exit(void) {
     int_fifo = false;
 }
 
+/* A plug or unplug while waiting for a command: gc_receiveFirst() returns
+ * for it and goes on waiting in the same transaction afterwards */
+static void test_receive_presence(void) {
+    memcard_running = true;
+    card_present = pins[PIN_MC_CONNECTED] = true;
+    card_wanted = true;
+    completion_scheduled = false;
+    block_buffer = NULL;
+    on_spin = NULL;
+
+    /* The last transaction ended (deselect), no command yet */
+    transaction_open = true;
+    reset = 1;
+    rx_level = 0;
+    card_wanted = false;
+    uint8_t cmd = 0;
+    assert(gc_receiveFirst(&cmd) == RECEIVE_EXIT && !transaction_open && !reset);
+    card_presence();
+    assert(!card_present && !pins[PIN_MC_CONNECTED]);
+
+    /* The next command arrives without another deselect */
+    rx_level = 1;
+    pio0->rxf[cmd_reader.sm] = 0x52;
+    assert(gc_receiveFirst(&cmd) == RECEIVE_OK && cmd == 0x52 && transaction_open);
+    card_wanted = true;
+    gc_memory_card_plug();
+}
+
 static void test_card_switch(void) {
     memcard_running = true;
     card_present = card_wanted = pins[PIN_MC_CONNECTED] = true;
@@ -477,7 +503,6 @@ static void test_card_switch(void) {
     /* An erase/write in progress holds the card on the bus. Core 0 does not
      * wait: Core 1 may be waiting for it in an MMCE block read. */
     completion_scheduled = true;
-    completion_deadline = now + 1000000;
     assert(!gc_memory_card_unplug() && !card_wanted);
     card_presence();
     assert(card_present && pins[PIN_MC_CONNECTED]);
@@ -636,6 +661,7 @@ int main(void) {
     dat_writer.sm = 1;
     clock_probe.sm = 2;
     int_driver.sm = 3;
+    completion_alarm = 2;
     static iobank0_mock_t iobank0;
     iobank0_hw = &iobank0;
     DMA_WAIT_CHAN = EXI_WAIT;
@@ -653,6 +679,7 @@ int main(void) {
     test_write_command();
     test_card_completion();
     test_exit();
+    test_receive_presence();
     test_card_switch();
     test_block_reads();
     test_block_writes();

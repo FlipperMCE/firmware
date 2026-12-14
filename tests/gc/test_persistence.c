@@ -5,10 +5,6 @@
 #include "../../ext/ESP8266SdFatWrapper/include/sd.h"
 #include "../../src/settings.h"
 
-static struct {
-    uint32_t timerawh, timerawl;
-} timer_registers;
-#define timer_hw (&timer_registers)
 
 typedef int spin_lock_t;
 static void spin_lock_unsafe_blocking(spin_lock_t *lock) { (void)lock; }
