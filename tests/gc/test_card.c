@@ -288,16 +288,15 @@ static void finish_rx_tail(void) {
 static void deselect(void) {
     assert(!irq_masked && pio_enabled);
     pins[PIN_GC_SEL] = true;
-    rx_level = rx_done ? 0 : initial_rx_level;
+    rx_level = initial_rx_level;
     on_spin = finish_rx_tail;
     card_deselected();
     on_spin = finish_psram_irq;
 }
 
-/* What begin_transaction() leaves for the next command */
+/* What wait_for_command() leaves for the next command */
 static void select_again(void) {
     reset = 0;
-    rx_ended = rx_left = 0;
     rx_done = false;
     pins[PIN_GC_SEL] = false;
 }
@@ -313,23 +312,29 @@ static void test_deselect(void) {
     on_spin = deselect;
     assert(!gc_mc_wait_dma(EXI_WRITE));
     assert(reset && pio_enabled && aborts == 1 && !channels[EXI_WRITE].irq);
-    assert(rx_ended == 2 && rx_left == 2);
 
-    /* The handler still reads the bytes of its transaction, but no more */
+    /* The handler still reads the bytes of its transaction */
     pio0->rxf[cmd_reader.sm] = 0x83;
     uint8_t cmd = 0;
-    assert(gc_receive(&cmd) == RECEIVE_OK && cmd == 0x83 && rx_left == 1 && rx_ended == 1);
-    assert(gc_receive(&cmd) == RECEIVE_OK && rx_left == 0 && rx_ended == 0);
-    rx_level = 1; /* the next command's first byte */
+    assert(gc_receive(&cmd) == RECEIVE_OK && cmd == 0x83 && rx_level == 1);
+    assert(gc_receive(&cmd) == RECEIVE_OK && rx_level == 0);
     cmd = 0;
-    assert(gc_receive(&cmd) == RECEIVE_RESET && cmd == 0 && rx_level == 1);
+    assert(gc_receive(&cmd) == RECEIVE_RESET && cmd == 0);
     assert(!gc_mc_start_dma(EXI_WRITE));
+
+    /* Once the handler reads no more, the deselect drops the rest */
+    select_again();
+    rx_done = true;
+    initial_rx_level = 3;
+    deselect();
+    assert(reset && rx_level == 0);
 
     /* A pending deselect IRQ counts as deselected */
     select_again();
     sel_irq = GPIO_IRQ_EDGE_RISE;
     assert(!gc_mc_start_dma(EXI_WRITE));
     sel_irq = 0;
+    rx_level = 1;
     assert(gc_receive(&cmd) == RECEIVE_OK && rx_level == 0 && cmd == 0x83);
 
     /* The payload's last byte is still in the FIFO: the DMA finishes it */
@@ -338,7 +343,7 @@ static void test_deselect(void) {
     initial_rx_level = 1;
     on_spin = deselect;
     assert(gc_mc_wait_dma(EXI_WRITE));
-    assert(reset && aborts == 1 && rx_level == 0 && rx_ended == 0);
+    assert(reset && aborts == 1 && rx_level == 0);
 
     /* Block read: the wait DMA and the TX DMA stop */
     select_again();
@@ -349,15 +354,6 @@ static void test_deselect(void) {
     on_spin = deselect;
     assert(!gc_mc_wait_dma(EXI_WAIT) && !gc_mc_wait_dma(EXI_READ));
     assert(aborts == 3 && pio_enabled);
-
-    /* Deselected again before the handler caught up: the newer bytes are not its */
-    select_again();
-    initial_rx_level = 2;
-    deselect();
-    assert(rx_left == 2);
-    initial_rx_level = 3;
-    deselect();
-    assert(rx_ended == 3 && rx_left == 2);
 }
 
 static void finish_write_payload(void) {

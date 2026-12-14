@@ -32,11 +32,9 @@
 static uint64_t gc_us_startup;
 
 volatile int reset;
-/* RX FIFO bytes of ended transactions (rx_ended), of which the handler still
- * running may read the first rx_left, see card_deselected(). rx_done: the
- * handler reads no more, the deselect drops them right away: commands the
- * host sends while the handler waits (an SD read) cannot fill the FIFO. */
-static volatile uint8_t rx_ended, rx_left;
+/* The handler reads no more of the transaction: the deselect drops what is
+ * left in the RX FIFO, also commands the host sends while the handler waits
+ * (an SD read), which would otherwise fill it. */
 static volatile bool rx_done;
 
 typedef struct {
@@ -255,79 +253,40 @@ static void __time_critical_func(init_pio)(void) {
     );
 }
 
-/* Drop whatever is queued for MISO: the TX DMA, the FIFO and the rest of
- * the byte in the writer, which then waits for data at its byte loop */
-static void __time_critical_func(flush_writer)(void) {
+/* Drop whatever is queued for MISO: the TX DMA, the FIFO and the byte in the
+ * writer. The restarted writer drives DO high and waits for data. */
+static void __time_critical_func(restart_writer)(void) {
     stop_exi_dma(dma_block_read_chan, false);
     pio_sm_clear_fifos(pio0, dat_writer.sm);
-    pio_sm_exec(pio0, dat_writer.sm, pio_encode_out(pio_null, 32));
-    pio_sm_exec(pio0, dat_writer.sm, pio_encode_jmp(dat_writer.offset + dat_writer_wrap_target));
+    pio_sm_restart(pio0, dat_writer.sm);
+    pio_sm_exec(pio0, dat_writer.sm, pio_encode_jmp(dat_writer.offset));
+}
+
+/* Drops what is left in the RX FIFO */
+static void __time_critical_func(drop_rx)(void) {
+    while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
+        (void)pio_sm_get(pio0, cmd_reader.sm);
 }
 
 /*
- * SEL rising edge, the end of a transaction. Hosts select again right away:
- * libogc2 sends Clear Status 25-125 ns after the deselect of Read Status. So
- * nothing here may restart the state machines (a restart lost or garbled the
- * next command). They stay byte-aligned on their own: EXI always clocks whole
- * bytes, and cmd_reader only samples while selected.
+ * SEL rising edge, the end of a transaction. Restarts the writer; cmd_reader
+ * keeps running: hosts select again right away (libogc2 sends Clear Status
+ * 25-125 ns after the deselect of Read Status), and the reader only samples
+ * while selected, so the next command arrives whole. clock_probe stays
+ * byte-aligned on its own: EXI always clocks whole bytes.
  *
- * The RX FIFO keeps what the host clocked: the handler may not have read all
- * of it yet (a long command arrives in one transaction). Everything in there
- * belongs to the transaction that ended, the next command cannot be in there
- * yet: its first byte takes 8 clocks (500 ns at 16 MHz) after the select, and
- * this runs well before that. The handler can read these bytes still;
- * begin_transaction() drops the rest.
+ * The RX FIFO keeps what the host clocked: the handler may still read the
+ * last bytes of its command. Once it reads no more (rx_done), the rest is
+ * dropped here, see wait_for_command().
  */
 static void __time_critical_func(card_deselected)(void) {
     iobank0_hw->intr[PIN_GC_SEL / 8] = GPIO_IRQ_EDGE_RISE << (4 * (PIN_GC_SEL % 8));
     stop_exi_dma(dma_wait_chan, true);
     stop_exi_dma(dma_write_chan, true);
-    if (rx_done) {
-        while (!pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))
-            (void)pio0->rxf[cmd_reader.sm];
-        rx_ended = 0;
-        rx_left = 0;
-    } else {
-        rx_ended = (uint8_t)pio_sm_get_rx_fifo_level(pio0, cmd_reader.sm);
-        /* Deselected again before the handler caught up: the newer bytes are not its */
-        if (!reset)
-            rx_left = rx_ended;
-    }
-    flush_writer();
-    pio_sm_exec(pio0, dat_writer.sm, pio_encode_set(pio_pins, 1));
+    if (rx_done)
+        drop_rx();
+    restart_writer();
     reset = 1;
-}
-
-static inline uint8_t receive_byte(uint8_t *cmd) {
-    uint32_t irq_state = save_and_disable_interrupts();
-    bool ok = !reset || rx_left;
-    if (ok)
-        *cmd = (uint8_t)pio_sm_get(pio0, cmd_reader.sm);
-    if (ok && reset) {
-        rx_left--;
-        rx_ended--;
-    }
-    restore_interrupts(irq_state);
-    return ok ? RECEIVE_OK : RECEIVE_RESET;
-}
-
-/* After the deselect: drops what the last handler left unread */
-static inline __attribute__((always_inline)) void begin_transaction(void) {
-    /* Usually the deselect dropped them already. Clear rx_done last: a
-     * deselect in between then drops the bytes of that transaction too. */
-    if (!rx_ended) {
-        reset = 0;
-        rx_done = false;
-        return;
-    }
-    uint32_t irq_state = save_and_disable_interrupts();
-    for (; rx_ended && !pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm); rx_ended--)
-        (void)pio0->rxf[cmd_reader.sm];
-    rx_ended = 0;
-    rx_left = 0;
-    reset = 0;
-    rx_done = false;
-    restore_interrupts(irq_state);
 }
 
 uint8_t __time_critical_func(gc_receive)(uint8_t *cmd) {
@@ -335,7 +294,8 @@ uint8_t __time_critical_func(gc_receive)(uint8_t *cmd) {
         if (reset)
             return RECEIVE_RESET;
     }
-    return receive_byte(cmd);
+    *cmd = (uint8_t)pio_sm_get(pio0, cmd_reader.sm);
+    return RECEIVE_OK;
 }
 
 /* Raise INT once. A raise still waiting in the FIFO covers this one too:
@@ -369,7 +329,7 @@ static void __time_critical_func(schedule_completion)(uint8_t result, uint32_t d
  * until the deselect, so the clocked bytes cannot fill the RX FIFO. Overrun,
  * the reader lost clock edges and kept part of a byte, which shifted the next
  * command. The partial byte goes as well; the few bytes already received are
- * dropped by begin_transaction(). Only with at least a byte still to come:
+ * dropped at the deselect (rx_done). Only with at least a byte still to come:
  * parked right at the deselect, the reader could miss a reselect (24 ns).
  * Short replies (up to 8 bytes) fit into the FIFO.
  */
@@ -724,7 +684,7 @@ static bool __time_critical_func(mc_block_queue)(void) {
 /* Another MCE command came instead: drop the queued sector from the writer */
 static void __time_critical_func(mc_block_unqueue)(void) {
     uint32_t irq_state = save_and_disable_interrupts();
-    flush_writer();
+    restart_writer();
     restore_interrupts(irq_state);
 }
 
@@ -917,19 +877,28 @@ static bool __time_critical_func(between_commands)(bool *booting) {
  * once Core 0's exit is taken, RECEIVE_RESET for a transaction without bytes.
  */
 static uint8_t __time_critical_func(wait_for_command)(uint8_t *cmd, bool *booting) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    /* The handler returned after the deselect: drop the rest of its transaction */
+    if (reset)
+        drop_rx();
     rx_done = true;
+    restore_interrupts(irq_state);
     while (!reset) {
         if (between_commands(booting))
             return RECEIVE_EXIT;
     }
-    begin_transaction();
+    irq_state = save_and_disable_interrupts();
+    reset = 0;
+    rx_done = false;
+    restore_interrupts(irq_state);
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
         if (between_commands(booting))
             return RECEIVE_EXIT;
         if (reset)
             return RECEIVE_RESET;
     }
-    return receive_byte(cmd);
+    *cmd = (uint8_t)pio_sm_get(pio0, cmd_reader.sm);
+    return RECEIVE_OK;
 }
 
 /* Until Core 0's exit is taken. Starts without the card: card_presence()
