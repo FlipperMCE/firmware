@@ -105,20 +105,27 @@ static void test_settings(void) {
     assert(!settings_get_gc_encoding());
 
     /* The start mode is kept in two system flag bits, next to the others */
-    assert(settings_get_start_mode() == DEVICE_MODE_MC);
+    assert(settings_get_mode(false) == DEVICE_MODE_MC && settings_get_mode(true) == DEVICE_MODE_MC);
     settings_set_tap_switches_card(true);
-    settings_set_start_mode(DEVICE_MODE_USBGECKO);
+    /* Selected only: saved by the mode once it starts */
+    settings_set_mode(DEVICE_MODE_USBGECKO);
+    assert(settings_get_mode(true) == DEVICE_MODE_USBGECKO && settings_get_mode(false) == DEVICE_MODE_MC);
+    settings_save_mode();
     settings_init();
-    assert(settings_get_start_mode() == DEVICE_MODE_USBGECKO && settings_get_tap_switches_card());
-    settings_set_start_mode(DEVICE_MODE_SDGECKO);
+    assert(settings_get_mode(false) == DEVICE_MODE_USBGECKO && settings_get_tap_switches_card());
+    assert(settings_get_mode(true) == DEVICE_MODE_USBGECKO); /* starts in it */
+    settings_set_mode(DEVICE_MODE_SDGECKO);
+    settings_save_mode();
     settings_init();
-    assert(settings_get_start_mode() == DEVICE_MODE_SDGECKO && settings_get_tap_switches_card());
-    settings_set_start_mode(DEVICE_MODE_USBGECKO_FTDI); /* both bits */
+    assert(settings_get_mode(false) == DEVICE_MODE_SDGECKO && settings_get_tap_switches_card());
+    settings_set_mode(DEVICE_MODE_USBGECKO_FTDI); /* both bits */
+    settings_save_mode();
     settings_init();
-    assert(settings_get_start_mode() == DEVICE_MODE_USBGECKO_FTDI && settings_get_tap_switches_card());
-    settings_set_start_mode(DEVICE_MODE_USB_STORAGE); /* not a start mode */
+    assert(settings_get_mode(false) == DEVICE_MODE_USBGECKO_FTDI && settings_get_tap_switches_card());
+    settings_set_mode(DEVICE_MODE_USB_STORAGE); /* not a start mode */
+    settings_save_mode();
     settings_init();
-    assert(settings_get_start_mode() == DEVICE_MODE_MC && settings_get_tap_switches_card());
+    assert(settings_get_mode(false) == DEVICE_MODE_MC && settings_get_tap_switches_card());
     settings_set_tap_switches_card(false);
     core1_resident = true;
 

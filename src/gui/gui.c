@@ -9,7 +9,7 @@
 
 #include "card_config.h"
 #include "debug.h"
-#include "device_mode.h"
+#include "main.h"
 #include "game_db.h"
 #include "sd.h"
 #include "settings.h"
@@ -96,7 +96,7 @@ static int gecko_state(device_mode_t mode) {
 static int home_state(void) {
     if (gecko_starting)
         return gecko_state(starting_mode);
-    const device_mode_t mode = device_mode_get();
+    const device_mode_t mode = main_mode_running();
     if (mode == DEVICE_MODE_MMCE_EXCLUSIVE)
         return UI_STATE_SD_MODE;
     if (mode == DEVICE_MODE_USB_STORAGE)
@@ -150,7 +150,7 @@ static void keypad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
 
     data->state = LV_INDEV_STATE_RELEASED;
     /* USB storage ignores the buttons until the drive is ejected */
-    if (device_mode_get() == DEVICE_MODE_USB_STORAGE)
+    if (main_mode_running() == DEVICE_MODE_USB_STORAGE)
         return;
     if (ui_state == UI_STATE_SPLASH || !oled_is_powered_on())
         return;
@@ -537,7 +537,7 @@ void gui_do_gc_card_switch(void) {
  * screen without figures yet, or the loading screen before the card loads.
  * Exclusive access and USB storage show theirs once they run. */
 void gui_mode_switching(device_mode_t target) {
-    if (device_mode_get() == DEVICE_MODE_USB_STORAGE) {
+    if (main_mode_running() == DEVICE_MODE_USB_STORAGE) {
         input_wait_button_release();
         gui_menu_set_usb_status("");
     }
@@ -581,7 +581,7 @@ void gui_mode_error(const char *text) {
 
 void gui_mode_refused(device_mode_t target) {
     gecko_starting = false;
-    gui_menu_set_mode(device_mode_get());
+    gui_menu_set_mode(main_mode_running());
     if (target == DEVICE_MODE_USB_STORAGE) {
         gui_menu_set_usb_status("Busy"); /* stays on the menu */
         return;

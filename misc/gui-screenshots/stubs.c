@@ -7,7 +7,7 @@
 #include "gc/sdgecko/sdgecko.h"
 #include "gc/mmceman/gc_mmceman_block_commands.h"
 #include "gc/usbgecko/usbgecko.h"
-#include "device_mode.h"
+#include "main.h"
 #include "input.h"
 #include "sd.h"
 
@@ -49,7 +49,7 @@ bool settings_get_gc_game_id(void) { return sim.game_id; }
 void settings_set_gc_game_id(bool v) { sim.game_id = v; }
 bool settings_get_gc_encoding(void) { return sim.encoding; }
 void settings_set_gc_encoding(bool v) { sim.encoding = v; }
-device_mode_t settings_get_start_mode(void) { return (device_mode_t)sim.mode; }
+device_mode_t settings_get_mode(bool current) { (void)current; return (device_mode_t)sim.mode; }
 bool settings_get_tap_switches_card(void) { return sim.tap_switches_card; }
 void settings_set_tap_switches_card(bool v) { sim.tap_switches_card = v; }
 uint8_t settings_get_display_contrast(void) { return sim.contrast; }
@@ -88,8 +88,8 @@ void gc_mmceman_block_get_status(gc_mmceman_block_status_t *status) {
     *status = (gc_mmceman_block_status_t){sim.mmce_read, sim.mmce_written, sim.mmce_errors};
 }
 
-device_mode_t device_mode_get(void) { return (device_mode_t)sim.mode; }
-bool device_mode_request(device_mode_t mode) { (void)mode; return true; }
+device_mode_t main_mode_running(void) { return (device_mode_t)sim.mode; }
+bool main_mode_request(device_mode_t mode) { (void)mode; return true; }
 bool gecko_mode_running(void) { return sim.mode != DEVICE_MODE_MC; }
 
 /* USB Gecko */

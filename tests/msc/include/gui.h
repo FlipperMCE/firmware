@@ -1,5 +1,6 @@
 #pragma once
-#include "device_mode.h"
+#include "settings.h"
+void gui_init(void);
 void gui_task(void);
 void gui_mode_switching(device_mode_t target);
 void gui_mode_started(device_mode_t mode);

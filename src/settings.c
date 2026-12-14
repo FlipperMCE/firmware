@@ -59,6 +59,9 @@ typedef struct {
 _Static_assert(sizeof(settings_t) == 48, "unexpected padding in the settings structure");
 
 static settings_t settings;
+/* settings_set_mode(): the mode to run, not saved */
+static device_mode_t selected_mode;
+static device_mode_t saved_mode(void);
 /* Track locally changed INI fields until a successful write. */
 static serialized_settings_t observed_settings;
 static uint8_t dirty_gc_flags, dirty_sys_flags;
@@ -224,6 +227,7 @@ void settings_init(void) {
     dirty_sys_flags = (settings.ini_dirty & SETTINGS_INI_DIRTY_FLIPPED) ? SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY : 0;
     dirty_cardsize = (settings.ini_dirty & SETTINGS_INI_DIRTY_CARDSIZE) != 0;
     dirty_maxchannels = (settings.ini_dirty & SETTINGS_INI_DIRTY_MAXCHANNELS) != 0;
+    selected_mode = saved_mode();
     settings_load_sd();
 }
 
@@ -374,7 +378,7 @@ bool settings_get_display_flipped() {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY);
 }
 
-device_mode_t settings_get_start_mode(void) {
+static device_mode_t saved_mode(void) {
     switch (settings.sys_flags & SETTINGS_SYS_FLAGS_START_MODE) {
         case SETTINGS_SYS_FLAGS_SDGECKO: return DEVICE_MODE_SDGECKO;
         case SETTINGS_SYS_FLAGS_USBGECKO: return DEVICE_MODE_USBGECKO;
@@ -383,7 +387,16 @@ device_mode_t settings_get_start_mode(void) {
     }
 }
 
-void settings_set_start_mode(device_mode_t mode) {
+device_mode_t settings_get_mode(bool current) {
+    return current ? selected_mode : saved_mode();
+}
+
+void settings_set_mode(device_mode_t mode) {
+    selected_mode = mode;
+}
+
+void settings_save_mode(void) {
+    const device_mode_t mode = selected_mode;
     uint8_t flags = 0;
     if (mode == DEVICE_MODE_SDGECKO)
         flags = SETTINGS_SYS_FLAGS_SDGECKO;

@@ -3,7 +3,28 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "device_mode.h"
+/*
+ * What Core 1, PIO0 and the microSD are used for. As in sd2psXtd the mode is a
+ * setting: main.c runs the mode selected here, and a mode's task stops once
+ * another one is selected (or it selects one itself, to end).
+ */
+typedef enum {
+    DEVICE_MODE_MC,
+    DEVICE_MODE_SDGECKO,
+    DEVICE_MODE_USBGECKO,
+    DEVICE_MODE_USB_STORAGE,
+    DEVICE_MODE_USBGECKO_FTDI, /* USB Gecko Mode as an FTDI device (usb_ftdi.h) */
+    DEVICE_MODE_MMCE_EXCLUSIVE, /* the console owns the raw microSD (MMCE); console requests only */
+    DEVICE_MODE_COUNT,
+} device_mode_t;
+
+static inline bool device_mode_is_usbgecko(device_mode_t mode) {
+    return mode == DEVICE_MODE_USBGECKO || mode == DEVICE_MODE_USBGECKO_FTDI;
+}
+
+static inline bool device_mode_is_gecko(device_mode_t mode) {
+    return mode == DEVICE_MODE_SDGECKO || device_mode_is_usbgecko(mode);
+}
 
 void settings_load_sd(void);
 void settings_init(void);
@@ -38,9 +59,13 @@ uint8_t settings_get_display_contrast(void);
 uint8_t settings_get_display_vcomh(void);
 bool    settings_get_display_flipped(void);
 bool settings_get_tap_switches_card(void);
-/* Mode to start in: memory card, SDGecko Mode or USB Gecko Mode */
-device_mode_t settings_get_start_mode(void);
-void settings_set_start_mode(device_mode_t mode);
+/* current: the mode selected to run (settings_set_mode()), else the one
+ * saved to start in (memory card, SDGecko Mode or USB Gecko Mode) */
+device_mode_t settings_get_mode(bool current);
+void settings_set_mode(device_mode_t mode);
+/* The selected mode becomes the one to start in, if it can be (flash write:
+ * Core 1 must not run) */
+void settings_save_mode(void);
 void settings_set_display_timeout(uint8_t display_timeout);
 void settings_set_display_dim_timeout(uint8_t display_dim_timeout);
 void settings_set_display_contrast(uint8_t display_contrast);

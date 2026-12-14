@@ -30,15 +30,15 @@ bool usb_session_terminal_connected(void) { return true; }
 void usb_session_drain(unsigned room) { (void)room; }
 #include "../../src/serial_input.c"
 static device_mode_t mode = DEVICE_MODE_MC, requested = DEVICE_MODE_MC;
-device_mode_t device_mode_get(void) { return mode; }
-/* Like device_mode.c: USB storage ends when the computer ejects the drive */
-bool device_mode_request(device_mode_t target) {
+device_mode_t main_mode_running(void) { return mode; }
+/* Like main.c: USB storage ends when the computer ejects the drive */
+bool main_mode_request(device_mode_t target) {
     if (mode == DEVICE_MODE_USB_STORAGE) return false;
     requested = target;
     return true;
 }
-bool device_mode_switching(void) { return requested != mode; }
-device_mode_t device_mode_requested(void) { return requested; }
+bool main_mode_switching(void) { return requested != mode; }
+device_mode_t settings_get_mode(bool current) { return current ? requested : DEVICE_MODE_MC; }
 void usbgecko_get_status(usbgecko_status_t *status) { *status = (usbgecko_status_t){0}; }
 void sdgecko_get_status(sdgecko_status_t *status) { *status = (sdgecko_status_t){0}; }
 bool gc_mmceman_ready(void) { return ready; }
@@ -92,7 +92,7 @@ int main(void) {
     run("ls\n");
     assert(dir_entries < 0);
 
-    /* Modes go through device_mode; a gecko mode has no card commands */
+    /* Modes go through main.c; a gecko mode has no card commands */
     run("set mode sdgecko\n");
     assert(requested == DEVICE_MODE_SDGECKO);
     mode = DEVICE_MODE_SDGECKO;

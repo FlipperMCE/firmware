@@ -41,7 +41,6 @@ add_subdirectory(src)
 # The firmware: the device modes and the main loop (src/main.c)
 add_executable(${TARGET_NAME}
     src/main.c
-    src/device_mode.c
     src/gc.c
     src/gecko_mode.c
     src/usb_mass.c

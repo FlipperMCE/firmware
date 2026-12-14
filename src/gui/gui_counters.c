@@ -2,7 +2,7 @@
 
 #include "config.h"
 #include "hardware/timer.h"
-#include "device_mode.h"
+#include "main.h"
 #include "gui_assets.h"
 #include "gui_widgets.h"
 #include "oled.h"
@@ -121,7 +121,7 @@ void gui_usbgecko_screen_update(bool force) {
         ui_label_set_bytes(gui_usbgecko_screen.text, backlog);
         lv_label_ins_text(gui_usbgecko_screen.text, 0, "Kept ");
     } else {
-        lv_label_set_text_static(gui_usbgecko_screen.text, device_mode_get() == DEVICE_MODE_USBGECKO_FTDI
+        lv_label_set_text_static(gui_usbgecko_screen.text, main_mode_running() == DEVICE_MODE_USBGECKO_FTDI
                                                         ? "USB Gecko FTDI" : "USB Gecko Mode");
     }
     shown = st;

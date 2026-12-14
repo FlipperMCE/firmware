@@ -1,6 +1,6 @@
 #pragma once
 
-#include "device_mode.h"
+#include <stdbool.h>
 
 /* One-time setup shared by all modes (card manager, MMCE block layer) */
 void gc_init(void);
@@ -15,5 +15,9 @@ void gc_open_card(void);
  * keeps running; the card image is closed and the microSD unmounted until the
  * console gives it back, which reloads the card.
  */
-extern const run_mode_t gc_card_mode;
-extern const run_mode_t gc_exclusive_mode;
+void gc_card_init(void);
+bool gc_card_task(void);
+void gc_card_deinit(void);
+void gc_exclusive_init(void);
+bool gc_exclusive_task(void);
+void gc_exclusive_deinit(void);

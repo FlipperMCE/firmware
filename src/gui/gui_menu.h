@@ -2,7 +2,7 @@
 
 #include "lvgl.h"
 
-#include "device_mode.h"
+#include "settings.h"
 
 void gui_menu_create(lv_obj_t *screen);
 void gui_menu_collect(void);

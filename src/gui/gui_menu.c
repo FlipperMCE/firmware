@@ -10,7 +10,7 @@
 #include "input.h"
 #include "oled.h"
 #include "sd.h"
-#include "device_mode.h"
+#include "main.h"
 #include "settings.h"
 #include "splash.h"
 #include "ui_menu.h"
@@ -327,7 +327,7 @@ static void evt_set_gc_cardsize(lv_event_t *event) {
 }
 
 static void evt_usb_storage(lv_event_t *event) {
-    lv_label_set_text(usb_storage_lbl, device_mode_request(DEVICE_MODE_USB_STORAGE) ? "Wait" : "Busy");
+    lv_label_set_text(usb_storage_lbl, main_mode_request(DEVICE_MODE_USB_STORAGE) ? "Wait" : "Busy");
     lv_event_stop_bubbling(event);
 }
 
@@ -335,7 +335,7 @@ static void evt_switch_mode(lv_event_t *event) {
     const device_mode_t target = (device_mode_t)(intptr_t)event->user_data;
     ui_menu_set_page(menu, NULL);
     ui_menu_set_page(menu, main_page);
-    if (target != device_mode_get() && !device_mode_request(target))
+    if (target != main_mode_running() && !main_mode_request(target))
         lv_label_set_text(mode_lbl, "Busy");
     lv_event_stop_bubbling(event);
 }
@@ -668,7 +668,7 @@ void gui_menu_create(lv_obj_t *screen) {
     {
         cont = ui_menu_cont_create_nav(main_page);
         ui_label_create_grow(cont, "Mode");
-        mode_lbl = ui_label_create(cont, mode_name(settings_get_start_mode()));
+        mode_lbl = ui_label_create(cont, mode_name(settings_get_mode(false)));
         ui_menu_set_load_page_event(menu, cont, mode_page);
 
         tap_row = cont = ui_menu_cont_create_nav(main_page);

@@ -7,6 +7,7 @@
 #include "gc_cardman.h"
 #include "gc_dirty.h"
 #include "gui.h"
+#include "main.h"
 #include "mmceman/gc_mmceman.h"
 #include "mmceman/gc_mmceman_block_commands.h"
 #include "pico/multicore.h"
@@ -54,27 +55,35 @@ static int access_mode_request(void) {
 
 /* ----------------------------------------------------------- memory card */
 
-static bool card_init(void) {
+static uint64_t card_stopped_at; /* 0: Core 1 has not stopped since power-on */
+static bool exclusive_running;
+
+void gc_card_init(void) {
     if (card_running) {
         /* Back from exclusive mode: the card reloads like on a card switch
          * (off the bus, opened, back with INT), which libogc2 waits for */
         gc_cardman_request_reload();
         gc_mmceman_ack();
-        return true;
+        return;
     }
 
-    settings_set_start_mode(DEVICE_MODE_MC); /* flash write: Core 1 not running yet */
-    device_mode_wait_removed();
+    settings_save_mode(); /* flash write: Core 1 not running yet */
+    /* Off the bus long enough for the console to see the card again */
+    if (card_stopped_at) {
+        const uint64_t since_ms = (time_us_64() - card_stopped_at) / 1000u;
+        if (since_ms < MODE_REMOVAL_MS)
+            main_sleep_ms(MODE_REMOVAL_MS - (unsigned)since_ms);
+    }
     gc_dirty_clear();
     gc_open_card();
     multicore_launch_core1(gc_memory_card_main);
     gc_memory_card_enter();
     card_running = true;
-    return true;
 }
 
-/* Another mode was requested: true once Core 1 stopped at a command boundary
- * and the card is saved. Gives up after STOP_TIMEOUT_US. */
+/* Another mode was selected: true once Core 1 stopped at a command boundary
+ * and the card is saved. Gives up after STOP_TIMEOUT_US and selects memory
+ * card mode again. */
 static bool card_stop(void) {
     if (!stop_deadline)
         stop_deadline = time_us_64() + STOP_TIMEOUT_US;
@@ -92,11 +101,13 @@ static bool card_stop(void) {
 
     stop_deadline = 0;
     puts("ERR memory card busy or not saved, staying in memory card mode");
-    device_mode_cancel();
+    const device_mode_t target = settings_get_mode(true);
+    settings_set_mode(DEVICE_MODE_MC);
+    gui_mode_refused(target);
     return false;
 }
 
-static bool card_task(void) {
+bool gc_card_task(void) {
     gc_service();
 
     switch (access_mode_request()) {
@@ -105,7 +116,7 @@ static bool card_task(void) {
             if (gc_mc_data_interface_write_occured())
                 break;
             if (gc_cardman_close()) {
-                device_mode_next(DEVICE_MODE_MMCE_EXCLUSIVE);
+                settings_set_mode(DEVICE_MODE_MMCE_EXCLUSIVE);
                 return false;
             }
             puts("ERR could not save the card, no exclusive access");
@@ -118,48 +129,45 @@ static bool card_task(void) {
             break;
     }
 
-    if (device_mode_requested() == DEVICE_MODE_MC) {
+    if (settings_get_mode(true) == DEVICE_MODE_MC) {
         stop_deadline = 0;
         return true;
     }
     return !card_stop();
 }
 
-static void card_deinit(void) {
-    if (device_mode_requested() == DEVICE_MODE_MMCE_EXCLUSIVE)
+void gc_card_deinit(void) {
+    if (settings_get_mode(true) == DEVICE_MODE_MMCE_EXCLUSIVE)
         return; /* Core 1 keeps answering the console */
     gc_memory_card_stop(); /* Core 1 and PIO0 for the next mode */
     card_running = false;
+    card_stopped_at = time_us_64();
 }
-
-const run_mode_t gc_card_mode = {
-    .name = "Memory Card",
-    .keeps_card = true,
-    .init = card_init,
-    .task = card_task,
-    .deinit = card_deinit,
-};
 
 /* --------------------------------------------------------- MMCE exclusive */
 
-static bool exclusive_init(void) {
+void gc_exclusive_init(void) {
     if (!sd_unmount_checked()) {
         puts("ERR SD card busy, no exclusive access");
-        return false; /* memory card mode acknowledges: no INT */
+        /* Memory card mode reloads the card and acknowledges: no INT */
+        settings_set_mode(DEVICE_MODE_MC);
+        return;
     }
     gc_mmceman_block_reset_status();
     gc_mmceman_block_set_exclusive(true);
     gc_mmceman_ack();
-    return true;
+    exclusive_running = true;
 }
 
-static bool exclusive_task(void) {
+bool gc_exclusive_task(void) {
+    if (!exclusive_running)
+        return false;
     gc_service();
 
     switch (access_mode_request()) {
         case 0:
             if (sd_sync_device() && sd_remount()) {
-                device_mode_next(DEVICE_MODE_MC);
+                settings_set_mode(DEVICE_MODE_MC);
                 return false;
             }
             puts("ERR SD remount failed, staying in exclusive mode");
@@ -171,17 +179,10 @@ static bool exclusive_task(void) {
         default:
             break;
     }
-    return true;
+    return settings_get_mode(true) == DEVICE_MODE_MMCE_EXCLUSIVE;
 }
 
-static void exclusive_deinit(void) {
+void gc_exclusive_deinit(void) {
     gc_mmceman_block_set_exclusive(false);
+    exclusive_running = false;
 }
-
-const run_mode_t gc_exclusive_mode = {
-    .name = "MMCE Exclusive",
-    .keeps_card = true,
-    .init = exclusive_init,
-    .task = exclusive_task,
-    .deinit = exclusive_deinit,
-};
