@@ -28,6 +28,7 @@
 - Fixed FlipperMCE freezing when switching into or out of USB Storage or USB Gecko Mode: the USB stack now restarts from scratch for the new device, like sd2psXtd.
 - Fixed reads from the computer stalling in the FTDI-style USB Gecko device when a write was a multiple of 64 bytes (Swiss's USB Gecko file server stopped after the first read).
 - Fixed games booted from Swiss's USB Gecko device hanging at a black screen: Swiss's in-game code sends the send-ready and receive-ready checks as single bytes and selects again within a few bus cycles. USB Gecko Mode now ends these checks after their only meaningful bit.
+- Fixed USB storage dropping off a Mac (FlipperMCE hung until replugged): macOS clears the halt of busy endpoints after a port reset, which made TinyUSB panic. Same fix as in sd2psXtd.
 - Fixed `set mode mass` from SDGecko or USB Gecko Mode answering "Busy: card operation in progress": it now says to switch to memory card mode first. A mode switch refused while the console uses the card says so.
 - Fixed `.flippermce/USBGeckoFTDI.ini` being ignored when its keys had no `[FTDI]` section line.
 - Fixed games booted from MMCE starting while FlipperMCE still reloaded its memory card: leaving exclusive mode now completes only once the card is back, which libogc2 (Swiss) already waits for.

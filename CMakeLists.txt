@@ -143,6 +143,9 @@ endif()
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb)
 target_link_libraries(${TARGET_NAME} PRIVATE tinyusb_device tinyusb_board pico_unique_id
                       pico_usb_reset_interface_headers)
+# See __wrap_dcd_edpt_clear_stall in src/usb/usb_dcd_clear_stall.c.
+target_sources(${TARGET_NAME} PRIVATE src/usb/usb_dcd_clear_stall.c)
+target_link_options(${TARGET_NAME} PRIVATE -Wl,--wrap=dcd_edpt_clear_stall)
 
 if (FLIPPERMCE)
     target_compile_definitions(flippermce_common PUBLIC "FLIPPER=1")
