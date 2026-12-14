@@ -2,6 +2,9 @@
 add_library(flippermce_gui INTERFACE)
 target_sources(flippermce_gui INTERFACE
     gui.c
+    gui_assets.c
+    gui_widgets.c
+    gui_counters.c
     gui_menu.c
     input.c
     oled.c
