@@ -46,7 +46,7 @@ bool gc_mc_wait_dma(uint channel);
 #define _ROTL(v,s) \
     (s&31 ? ((uint32_t)v<<s)|((uint32_t)v>>(0x20-s)) : v)
 
-enum { RECEIVE_RESET, RECEIVE_EXIT, RECEIVE_OK };
+enum { RECEIVE_RESET, RECEIVE_OK };
 
 extern volatile int reset;
 extern int unlock_stage;

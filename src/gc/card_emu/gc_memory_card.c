@@ -71,26 +71,16 @@ static uint8_t _;
 
 
 /*
- * Core 0 starts and stops the card emulation on Core 1 (gc_memory_card_enter()
- * and gc_memory_card_exit()). Core 1 only stops at a command boundary: Core 0
- * requests MC_EXIT_IDLE, Core 1 claims it as MC_EXIT_NOW in exit_at_idle()
- * once nothing is in flight, under exit_crit so that Core 0 cannot withdraw
- * the request at the same time. That happens only between commands
- * (wait_for_command()), so the bus accesses of a command never see it.
+ * Core 0 runs the card emulation on Core 1 (gc_memory_card_start()) and takes
+ * the card off the bus by unplugging it (gc_memory_card_unplug() /
+ * gc_memory_card_plug()): presence goes low while the next image loads, or
+ * for good before Core 1 is stopped (gc_memory_card_exit()). Core 0 sets
+ * card_wanted, Core 1 follows between commands (card_presence()). The console
+ * does not select a device whose presence line is low, MMCE included:
+ * presence only drops between MMCE requests, and the host's MMCE driver waits
+ * for it to come back.
  */
-static bool memcard_running;
-static volatile enum { MC_EXIT_NONE, MC_EXIT_NOW, MC_EXIT_IDLE } mc_exit_request;
-static volatile bool mc_exit_response, mc_enter_request, mc_enter_response;
-static critical_section_t exit_crit;
-
-/*
- * Card switch (gc_memory_card_unplug() / gc_memory_card_plug()): the card
- * leaves the bus (presence low) while the next image loads. The console does
- * not select a device whose presence line is low, MMCE included: presence
- * only drops between MMCE requests, and the host's MMCE driver waits for it
- * to come back. Core 0 sets card_wanted, Core 1 follows between commands
- * (card_presence()), under exit_crit.
- */
+static volatile bool memcard_running, exiting;
 static volatile bool card_wanted, card_present;
 
 uint dma_wait_chan;
@@ -349,31 +339,6 @@ static void __time_critical_func(wait_for_deselect)(void) {
         tight_loop_contents();
 }
 
-/*
- * Called between commands while an exit is requested: claims it unless work
- * is in flight (an erase/write still busy, an MMCE request or block transfer,
- * exclusive mode). Does not wait for a deselect: a switched-off console keeps
- * the select line low.
- *
- * Raised interrupts do not hold the exit: int_driver pulls INT low as soon
- * as the card is deselected, and the console latches the edge.
- */
-static bool __time_critical_func(exit_at_idle)(void) {
-    if (completion_scheduled || mmceman_cmd || gc_mmceman_block_is_exclusive() || !gc_mmceman_block_idle()
-        || !card_present)
-        return false;
-
-    critical_section_enter_blocking(&exit_crit);
-    bool accepted = mc_exit_request == MC_EXIT_IDLE && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm);
-    if (accepted) {
-        gpio_set_irq_enabled(PIN_GC_SEL, GPIO_IRQ_EDGE_RISE, false);
-        pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
-        mc_exit_request = MC_EXIT_NOW;
-    }
-    critical_section_exit(&exit_crit);
-    return accepted;
-}
-
 static void mc_generateId(void);
 
 /* The card is (back) on the bus, freshly loaded */
@@ -402,17 +367,14 @@ static void __time_critical_func(card_presence)(void) {
     if (card_present && (completion_scheduled || mmceman_cmd || block_buffer || !gc_mmceman_block_idle()))
         return;
 
-    bool plugged = false;
-    critical_section_enter_blocking(&exit_crit);
-    if (card_present && !card_wanted && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
+    if (card_present && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
+        psram_wait_for_dma(); /* Core 1 may be stopped once off the bus */
         card_present = false;
         gpio_put(PIN_MC_CONNECTED, 0);
-    } else if (!card_present && card_wanted && gc_cardman_is_idle()) {
-        card_present = plugged = true;
-    }
-    critical_section_exit(&exit_crit);
-    if (plugged)
+    } else if (!card_present && gc_cardman_is_idle()) {
+        card_present = true;
         plug_card();
+    }
 }
 
 void __time_critical_func(gc_mc_respond)(uint8_t ch) {
@@ -851,14 +813,13 @@ static void stop_exi(void);
 
 /*
  * Work that waits for a command boundary, while the host leaves the card
- * alone: erase/write completion, the card switch, the end of booting and the
- * exit. True once the exit is taken.
+ * alone: erase/write completion, the end of booting, unplug and plug.
  */
-static bool __time_critical_func(between_commands)(bool *booting) {
+static void __time_critical_func(between_commands)(bool *booting) {
     service_completion();
     if (*booting) {
         if (!gc_cardman_is_idle() || !gc_mmceman_block_idle())
-            return false;
+            return;
         /* Loaded: off the bus for a moment, then the card is plugged
          * (card_presence()), which the console sees as an insertion */
         stop_exi();
@@ -867,14 +828,13 @@ static bool __time_critical_func(between_commands)(bool *booting) {
         *booting = false;
     }
     card_presence();
-    return mc_exit_request != MC_EXIT_NONE && exit_at_idle();
 }
 
 /*
  * The next command's first byte: waits for the end of the last transaction
  * (the host may keep the card selected, e.g. switched off mid-transaction),
- * drops what its handler left unread, then waits for the select. RECEIVE_EXIT
- * once Core 0's exit is taken, RECEIVE_RESET for a transaction without bytes.
+ * drops what its handler left unread, then waits for the select.
+ * RECEIVE_RESET for a transaction without bytes.
  */
 static uint8_t __time_critical_func(wait_for_command)(uint8_t *cmd, bool *booting) {
     uint32_t irq_state = save_and_disable_interrupts();
@@ -883,17 +843,14 @@ static uint8_t __time_critical_func(wait_for_command)(uint8_t *cmd, bool *bootin
         drop_rx();
     rx_done = true;
     restore_interrupts(irq_state);
-    while (!reset) {
-        if (between_commands(booting))
-            return RECEIVE_EXIT;
-    }
+    while (!reset)
+        between_commands(booting);
     irq_state = save_and_disable_interrupts();
     reset = 0;
     rx_done = false;
     restore_interrupts(irq_state);
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
-        if (between_commands(booting))
-            return RECEIVE_EXIT;
+        between_commands(booting);
         if (reset)
             return RECEIVE_RESET;
     }
@@ -901,7 +858,7 @@ static uint8_t __time_critical_func(wait_for_command)(uint8_t *cmd, bool *bootin
     return RECEIVE_OK;
 }
 
-/* Until Core 0's exit is taken. Starts without the card: card_presence()
+/* Until Core 0 stops Core 1. Starts without the card: card_presence()
  * plugs it once it has loaded. */
 static void __time_critical_func(mc_main_loop)(bool booting) {
     mce_interrupt_pending = false;
@@ -911,10 +868,7 @@ static void __time_critical_func(mc_main_loop)(bool booting) {
     uint8_t cmd;
 
     for (;;) {
-        const uint8_t res = wait_for_command(&cmd, &booting);
-        if (res == RECEIVE_EXIT)
-            return;
-        if (res == RECEIVE_RESET)
+        if (wait_for_command(&cmd, &booting) != RECEIVE_OK)
             continue;
 
         /* The ready sector is for the next MMCE command: memory card commands
@@ -1016,28 +970,9 @@ static void __time_critical_func(stop_exi)(void) {
 }
 
 static void __no_inline_not_in_flash_func(mc_main)(void) {
-    bool booting = true; /* power-on: the image is still loading */
-    while (1) {
-        while (!mc_enter_request)
-            tight_loop_contents();
-        atomic_thread_fence(memory_order_acquire);
-        mc_enter_response = true;
-        while (mc_enter_request)
-            tight_loop_contents();
-
-        /* MMCE right away, the card once it has loaded */
-        card_present = false;
-        start_exi(booting);
-        mc_main_loop(booting);
-        booting = false;
-
-        stop_exi();
-        psram_wait_for_dma();
-        log(LOG_TRACE, "%s exit\n", __func__);
-        atomic_thread_fence(memory_order_release);
-        mc_exit_response = true;
-        /* Keep the GC PIO and DMA allocation for the next card. */
-    }
+    /* MMCE right away, the card once it has loaded */
+    start_exi(true);
+    mc_main_loop(true);
 }
 
 void gc_memory_card_main(void) {
@@ -1051,7 +986,6 @@ void gc_memory_card_main(void) {
     irq_set_exclusive_handler(IO_IRQ_BANK0, card_deselected);
     irq_set_enabled(IO_IRQ_BANK0, true);
     pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, false);
-    critical_section_init(&exit_crit);
 
     gpio_set_slew_rate(PIN_GC_DO, GPIO_SLEW_RATE_FAST);
     gpio_set_drive_strength(PIN_GC_DO, GPIO_DRIVE_STRENGTH_12MA);
@@ -1060,45 +994,43 @@ void gc_memory_card_main(void) {
 }
 
 
-static void wait_for_exit(void) {
-    while (!mc_exit_response)
-        tight_loop_contents();
-    atomic_thread_fence(memory_order_acquire);
-    mc_exit_request = MC_EXIT_NONE;
-    mc_exit_response = false;
-    memcard_running = false;
+/* Starts the card emulation on Core 1: MMCE right away, the card once it has
+ * loaded */
+void gc_memory_card_start(void) {
+    if (memcard_running)
+        return;
+    card_wanted = true;
+    card_present = false;
+    exiting = false;
+    memcard_running = true;
+    multicore_launch_core1(gc_memory_card_main);
 }
 
-/* Stop the memory card at the next command boundary. Gives up after 250 ms
- * when the GameCube keeps it busy; the caller may try again. */
+/*
+ * Takes the card off the bus for good, as for a card switch, so that Core 1
+ * can be stopped (gc_memory_card_stop()). True once it is off: call again
+ * until then. Refused while a card switch is under way; gc_memory_card_plug()
+ * withdraws it.
+ */
 bool gc_memory_card_exit(void) {
     if (!memcard_running)
         return true;
-    if (mmceman_cmd || gc_mmceman_block_is_exclusive() || !gc_mmceman_block_idle() || !card_present || !card_wanted)
+    if (!exiting && !card_wanted)
+        return false; /* a card switch is under way */
+    bool off = gc_memory_card_unplug();
+    exiting = !card_wanted;
+    if (!off)
         return false;
-
-    uint64_t deadline = time_us_64() + 250000;
-    mc_exit_request = MC_EXIT_IDLE;
-    while (mc_exit_request != MC_EXIT_NOW && !mmceman_cmd && gc_mmceman_block_idle()
-           && time_us_64() < deadline)
-        tight_loop_contents();
-
-    critical_section_enter_blocking(&exit_crit);
-    bool accepted = mc_exit_request == MC_EXIT_NOW;
-    if (!accepted)
-        mc_exit_request = MC_EXIT_NONE;
-    critical_section_exit(&exit_crit);
-
-    if (accepted)
-        wait_for_exit();
-    return accepted;
+    exiting = false;
+    memcard_running = false;
+    return true;
 }
 
 /*
  * After a successful gc_memory_card_exit(): stop Core 1 and give back
  * everything gc_memory_card_main() took (PIO0 programs and state machines,
- * DMA channels, the GPIO IRQ handler, the exit spin lock), so another mode
- * can use Core 1 and PIO0. gc_memory_card_main() can be launched again.
+ * DMA channels, the GPIO IRQ handler), so another mode can use Core 1 and
+ * PIO0. gc_memory_card_start() can run it again.
  */
 void gc_memory_card_stop(void) {
     if (memcard_running)
@@ -1107,7 +1039,6 @@ void gc_memory_card_stop(void) {
     multicore_reset_core1();
 
     irq_remove_handler(IO_IRQ_BANK0, card_deselected);
-    critical_section_deinit(&exit_crit);
 
     pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
     pio_sm_set_consecutive_pindirs(pio0, dat_writer.sm, PIN_GC_DO, 1, false);
@@ -1151,21 +1082,10 @@ bool gc_memory_card_unplug(void) {
     return !card_present;
 }
 
-/* Back on the bus once the card has loaded */
+/* Back on the bus once the card has loaded. Also withdraws an exit, or
+ * takes the card back after one while Core 1 still runs. */
 void gc_memory_card_plug(void) {
-    card_wanted = true;
-}
-
-void gc_memory_card_enter(void) {
-    if (memcard_running)
-        return;
-
-    card_wanted = true;
-    atomic_thread_fence(memory_order_release);
-    mc_enter_request = true;
-    while (!mc_enter_response)
-        tight_loop_contents();
-    mc_enter_response = false;
-    mc_enter_request = false;
+    exiting = false;
     memcard_running = true;
+    card_wanted = true;
 }

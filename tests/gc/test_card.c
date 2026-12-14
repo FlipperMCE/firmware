@@ -382,7 +382,6 @@ static void test_write_command(void) {
     rx_level = 4;
     on_spin = finish_write_payload;
     /* Complete PSRAM DMA after the full EXI transaction deselects. */
-    mc_exit_request = MC_EXIT_NONE;
     gc_mc_write();
     assert(reset && psram_writes == 1 && write_prefix[0] == 0x5a);
     assert(int_raises == 1 && (card_state & CARD_READY));
@@ -419,127 +418,48 @@ static void test_card_completion(void) {
     assert(int_raises == 2 && int_fifo);
 }
 
-static void test_idle_exit(void) {
-    card_present = card_wanted = true;
-    pio_enabled = select_irq_enabled = true;
-    mc_exit_request = MC_EXIT_IDLE;
-    pins[PIN_GC_SEL] = true;
-    rx_level = 0;
-
-    completion_scheduled = true;
-    assert(!exit_at_idle());
-    completion_scheduled = false;
-    /* A raised INT does not hold the exit: int_driver pulls it at the deselect */
-    interrupt_enabled = int_fifo = true;
-    /* The host has seen a pending MMCE INT already: it must not hold the exit back. */
-    mce_interrupt_pending = true;
-
-    /* A switched-off console keeps the select line low: no reason to wait */
-    pins[PIN_GC_SEL] = false;
-    rx_level = 1;
-    assert(!exit_at_idle());
-    rx_level = 0;
-    mmceman_cmd = 1;
-    assert(!exit_at_idle());
-    mmceman_cmd = 0;
-    gc_mmceman_block_set_exclusive(true);
-    assert(!exit_at_idle());
-    gc_mmceman_block_set_exclusive(false);
-    assert(gc_mmceman_block_request_read_sector(8, 1));
-    assert(!exit_at_idle());
-    gc_mmceman_block_cancel();
-
-    mc_exit_request = MC_EXIT_NONE;
-    assert(!exit_at_idle() && pio_enabled && select_irq_enabled);
-    mc_exit_request = MC_EXIT_IDLE;
-    /* Not during a card switch */
-    card_present = false;
-    assert(!exit_at_idle());
-    card_present = true;
-    assert(exit_at_idle() && !pio_enabled && !select_irq_enabled);
-    assert(mc_exit_request == MC_EXIT_NOW);
-    mc_exit_request = MC_EXIT_NONE;
-}
-
-/* Between commands, also while the host keeps the card selected (switched
- * off mid-transaction): the exit is taken there and only there */
-static void test_exit_between_commands(void) {
-    bool booting = false;
-    uint8_t cmd = 0;
-    completion_scheduled = false;
-    card_present = card_wanted = true;
-    pio_enabled = select_irq_enabled = true;
-    pins[PIN_GC_SEL] = false;
-    reset = 0;
-    rx_level = 0;
-    on_spin = NULL;
-    mc_exit_request = MC_EXIT_IDLE;
-    assert(wait_for_command(&cmd, &booting) == RECEIVE_EXIT);
-    assert(mc_exit_request == MC_EXIT_NOW && !pio_enabled && !select_irq_enabled);
-    mc_exit_request = MC_EXIT_NONE;
-}
-
-static void finish_exit(void) {
-    assert(mc_exit_request == MC_EXIT_NOW);
-    mc_exit_response = true;
-}
-
-static void accept_idle_exit(void) {
-    assert(exit_at_idle());
-    finish_exit();
-}
-
-static void expire_idle_exit(void) {
-    assert(mc_exit_request == MC_EXIT_IDLE);
-    now += 250000;
-}
-
-static void test_exit_handshake(void) {
+/* The exit unplugs the card for good: refused while MMCE work waits for
+ * Core 0 or a card switch is under way, taken at a command boundary */
+static void test_exit(void) {
     memcard_running = true;
+    card_present = card_wanted = pins[PIN_MC_CONNECTED] = true;
+    exiting = false;
+    completion_scheduled = false;
+    block_buffer = NULL;
+    rx_level = 0;
     on_spin = NULL;
+
     gc_mmceman_block_set_exclusive(true);
-    assert(!gc_memory_card_exit() && memcard_running);
+    assert(!gc_memory_card_exit() && card_wanted);
     gc_mmceman_block_set_exclusive(false);
-    assert(gc_mmceman_block_request_read_sector(8, 1));
-    assert(!gc_memory_card_exit() && memcard_running);
-    gc_mmceman_block_cancel();
     mmceman_cmd = 1;
-    assert(!gc_memory_card_exit() && memcard_running);
+    assert(!gc_memory_card_exit() && card_wanted);
     mmceman_cmd = 0;
-    card_present = false;
-    assert(!gc_memory_card_exit() && memcard_running);
-    card_present = true;
-    card_wanted = false; /* unplug requested */
-    assert(!gc_memory_card_exit() && memcard_running);
+
+    /* Not during a card switch */
+    card_wanted = false;
+    assert(!gc_memory_card_exit() && !exiting);
     card_wanted = true;
 
-    on_spin = expire_idle_exit;
-    assert(!gc_memory_card_exit() && memcard_running);
-    assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
-    on_spin = accept_idle_exit;
-    assert(gc_memory_card_exit() && !memcard_running);
-    assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
-
-    memcard_running = true;
-    on_spin = accept_idle_exit;
-    pio_enabled = select_irq_enabled = true;
-    assert(gc_memory_card_exit() && !memcard_running);
-    assert(mc_exit_request == MC_EXIT_NONE && !mc_exit_response);
-}
-
-static void admit_read_during_switch(void) {
-    assert(mc_exit_request == MC_EXIT_IDLE);
+    /* An MMCE block read holds it until the next command boundary */
     assert(gc_mmceman_block_request_read_sector(8, 1));
-    assert(!exit_at_idle() && pio_enabled);
-}
-
-static void test_switch_admission(void) {
-    memcard_running = true;
-    pins[PIN_GC_SEL] = pio_enabled = true;
-    on_spin = admit_read_during_switch;
-    assert(!gc_memory_card_exit() && memcard_running);
-    assert(mc_exit_request == MC_EXIT_NONE && !gc_mmceman_block_idle());
+    assert(!gc_memory_card_exit() && exiting && !card_wanted);
+    card_presence();
+    assert(card_present && !gc_memory_card_exit() && memcard_running);
     gc_mmceman_block_cancel();
+    card_presence();
+    assert(!card_present && !pins[PIN_MC_CONNECTED]);
+    assert(gc_memory_card_exit() && !memcard_running && !exiting);
+
+    /* Plugging back in withdraws it (the card could not be saved) */
+    gc_memory_card_plug();
+    assert(memcard_running && card_wanted);
+    card_presence();
+    assert(card_present && pins[PIN_MC_CONNECTED]);
+    assert(!gc_memory_card_exit() && exiting);
+    gc_memory_card_plug();
+    assert(!exiting && card_wanted);
+    int_fifo = false;
 }
 
 static void test_card_switch(void) {
@@ -561,7 +481,7 @@ static void test_card_switch(void) {
     assert(!gc_memory_card_unplug() && !card_wanted);
     card_presence();
     assert(card_present && pins[PIN_MC_CONNECTED]);
-    assert(!gc_memory_card_unplug() && !exit_at_idle() && !gc_memory_card_exit());
+    assert(!gc_memory_card_unplug() && !gc_memory_card_exit());
     completion_scheduled = false;
 
     /* Nor does an MMCE block read: its next command could not reach the
@@ -732,10 +652,7 @@ int main(void) {
     test_deselect();
     test_write_command();
     test_card_completion();
-    test_idle_exit();
-    test_exit_between_commands();
-    test_exit_handshake();
-    test_switch_admission();
+    test_exit();
     test_card_switch();
     test_block_reads();
     test_block_writes();

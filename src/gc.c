@@ -76,14 +76,13 @@ void gc_card_init(void) {
     }
     gc_dirty_clear();
     gc_open_card();
-    multicore_launch_core1(gc_memory_card_main);
-    gc_memory_card_enter();
+    gc_memory_card_start();
     card_running = true;
 }
 
-/* Another mode was selected: true once Core 1 stopped at a command boundary
- * and the card is saved. Gives up after STOP_TIMEOUT_US and selects memory
- * card mode again. */
+/* Another mode was selected: true once the card is off the bus (unplugged
+ * at a command boundary) and saved. Gives up after STOP_TIMEOUT_US, plugs the
+ * card back in and selects memory card mode again. */
 static bool card_stop(void) {
     if (!stop_deadline)
         stop_deadline = time_us_64() + STOP_TIMEOUT_US;
@@ -94,12 +93,13 @@ static bool card_stop(void) {
             return true;
         }
         puts("ERR could not save the card");
-        gc_memory_card_enter();
+        gc_memory_card_plug();
     } else if (time_us_64() < stop_deadline) {
         return false; /* the console is busy with the card: try again */
     }
 
     stop_deadline = 0;
+    gc_memory_card_plug();
     puts("ERR memory card busy or not saved, staying in memory card mode");
     const device_mode_t target = settings_get_mode(true);
     settings_set_mode(DEVICE_MODE_MC);
