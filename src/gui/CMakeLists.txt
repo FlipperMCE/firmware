@@ -5,6 +5,9 @@ target_sources(flippermce_gui INTERFACE
     gui_assets.c
     gui_widgets.c
     gui_counters.c
+    gui_card_switch.c
+    gui_main_screen.c
+    gui_splash_screen.c
     gui_menu.c
     input.c
     oled.c

@@ -130,7 +130,8 @@ int main(int argc, char **argv) {
     shot("menu-info");
 
     /* MMCE exclusive mode: a loader such as Swiss owns the microSD */
-    gui_activate_sd_mode();
+    sim.mode = DEVICE_MODE_MMCE_EXCLUSIVE;
+    gui_mode_started(DEVICE_MODE_MMCE_EXCLUSIVE);
     step(300);
     shot("exclusive-idle");
     sim.mmce_read = 2048u * 1184u + 700u;
@@ -147,7 +148,7 @@ int main(int argc, char **argv) {
     shot("sdgecko-starting");
 
     sim.mode = DEVICE_MODE_SDGECKO;
-    gui_mode_activate();
+    gui_mode_started(DEVICE_MODE_SDGECKO);
     step(300);
     shot("sdgecko-idle");
     sim.sd_read = 2048u * 734u + 900u;
@@ -160,7 +161,7 @@ int main(int argc, char **argv) {
 
     /* USB Gecko Mode */
     sim.mode = DEVICE_MODE_USBGECKO;
-    gui_mode_activate();
+    gui_mode_started(DEVICE_MODE_USBGECKO);
     step(300);
     shot("usbgecko-idle");
     sim.gecko_from_gc = 12u * 1024u + 300u;
