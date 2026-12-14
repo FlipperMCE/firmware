@@ -2,15 +2,11 @@
  * replaces with its own descriptors when USB storage is enabled): reboot into
  * BOOTSEL or into the application on request. 1200 baud on the CDC port also
  * reboots into BOOTSEL. */
-#include "device/usbd_pvt.h"
+#include "usb_device.h"
+
 #include "hardware/watchdog.h"
 #include "pico/bootrom.h"
 #include "pico/usb_reset_interface.h"
-#include "tusb.h"
-#if USBGECKO_FTDI
-#include "usb_ftdi_tusb.h"
-#include "usb_session.h"
-#endif
 
 static uint8_t reset_interface = 0xff;
 
@@ -58,32 +54,32 @@ static bool reset_driver_xfer(uint8_t rhport, uint8_t ep_addr, xfer_result_t res
     return false;
 }
 
-static usbd_class_driver_t const drivers[] = {
-    {
-        .name = "RESET",
-        .init = reset_driver_init,
-        .reset = reset_driver_reset,
-        .open = reset_driver_open,
-        .control_xfer_cb = reset_driver_control,
-        .xfer_cb = reset_driver_xfer,
-        .sof = NULL,
-    },
-#if USBGECKO_FTDI
-    USB_FTDI_DRIVER,
-#endif
+static const usbd_class_driver_t reset_driver = {
+    .name = "RESET",
+    .init = reset_driver_init,
+    .reset = reset_driver_reset,
+    .open = reset_driver_open,
+    .control_xfer_cb = reset_driver_control,
+    .xfer_cb = reset_driver_xfer,
+    .sof = NULL,
 };
 
+/* Asked once per tusb_init(), i.e. per profile (usb_session.c) */
 usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
-    *driver_count = sizeof(drivers) / sizeof(drivers[0]);
+    static usbd_class_driver_t drivers[2];
+    const usbd_class_driver_t *extra = usb_device_current()->driver;
+    drivers[0] = reset_driver;
+    if (extra)
+        drivers[1] = *extra;
+    *driver_count = extra ? 2 : 1;
     return drivers;
 }
 
-#if USBGECKO_FTDI
-/* TinyUSB hands every vendor request here; FTDI drivers address the device */
+/* TinyUSB hands vendor requests to the device here */
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request) {
-    return usb_session_profile() == USB_PROFILE_GECKO_FTDI && usb_ftdi_control(rhport, stage, request);
+    const usb_device_t *device = usb_device_current();
+    return device->vendor_control && device->vendor_control(rhport, stage, request);
 }
-#endif
 
 void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *coding) {
     /* Only on the command port: USB Gecko tools may pick any rate */

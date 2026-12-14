@@ -1,10 +1,7 @@
-#include "usb_session.h"
+#include "usb_device.h"
+
 #include "pico/unique_id.h"
 #include "pico/usb_reset_interface.h"
-#include "tusb.h"
-#if USBGECKO_FTDI
-#include "usb_ftdi_tusb.h"
-#endif
 
 /* Match the SDK CDC VID/PID; use a distinct PID for the storage profile and
  * a distinct device release for the USB Gecko one, so hosts that cache
@@ -44,43 +41,58 @@ static const uint8_t gecko_config[] = {
     RESET_DESCRIPTOR(2),
     TUD_CDC_DESCRIPTOR(3, 8, 0x84, 8, 0x05, 0x85, 64),
 };
-static const uint8_t *const configs[] = {cdc_config, mass_config, gecko_config};
-
-const uint8_t *tud_descriptor_device_cb(void) {
-#if USBGECKO_FTDI
-    if (usb_session_profile() == USB_PROFILE_GECKO_FTDI)
-        return usb_ftdi_device_descriptor();
-#endif
-    return (const uint8_t *)&devices[usb_session_profile()];
-}
-const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
-    (void)index;
-#if USBGECKO_FTDI
-    if (usb_session_profile() == USB_PROFILE_GECKO_FTDI)
-        return usb_ftdi_config_descriptor();
-#endif
-    return configs[usb_session_profile()];
-}
-const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
-    (void)langid;
-    static uint16_t desc[32];
+static const char *string(uint8_t index) {
     static char serial[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + 1];
     static const char *const strings[] = {
         NULL, "FlipperMCE", "FlipperMCE Serial", serial, "Serial", "FlipperMCE SD Storage", "Reset",
         "FlipperMCE USB Gecko", "USB Gecko",
     };
+    if (!serial[0])
+        pico_get_unique_board_id_string(serial, sizeof(serial));
+    return index < sizeof(strings) / sizeof(strings[0]) ? strings[index] : NULL;
+}
+
+static const uint8_t *serial_device(void) { return (const uint8_t *)&devices[USB_PROFILE_SERIAL]; }
+static const uint8_t *storage_device(void) { return (const uint8_t *)&devices[USB_PROFILE_STORAGE]; }
+static const uint8_t *gecko_device(void) { return (const uint8_t *)&devices[USB_PROFILE_GECKO]; }
+static const uint8_t *serial_config(void) { return cdc_config; }
+static const uint8_t *storage_config(void) { return mass_config; }
+static const uint8_t *gecko_config_desc(void) { return gecko_config; }
+
+/* Indexed by usb_profile_t */
+static const usb_device_t *const profiles[] = {
+    &(const usb_device_t){serial_device, serial_config, string, NULL, NULL},
+    &(const usb_device_t){storage_device, storage_config, string, NULL, NULL},
+    &(const usb_device_t){gecko_device, gecko_config_desc, string, NULL, NULL},
+#if USBGECKO_FTDI
+    &usb_ftdi_device,
+#endif
+};
+
+const usb_device_t *usb_device_current(void) {
+    return profiles[usb_session_profile()];
+}
+
+const uint8_t *tud_descriptor_device_cb(void) {
+    return usb_device_current()->device();
+}
+
+const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
+    (void)index;
+    return usb_device_current()->config();
+}
+
+const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
+    (void)langid;
+    static uint16_t desc[32];
     if (index == 0) {
         desc[0] = (TUSB_DESC_STRING << 8) | 4;
         desc[1] = 0x0409;
         return desc;
     }
-    const char *str = index < sizeof(strings) / sizeof(strings[0]) ? strings[index] : NULL;
-#if USBGECKO_FTDI
-    if (usb_session_profile() == USB_PROFILE_GECKO_FTDI)
-        str = usb_ftdi_string(index);
-#endif
-    if (!str) return NULL;
-    if (!serial[0]) pico_get_unique_board_id_string(serial, sizeof(serial));
+    const char *str = usb_device_current()->string(index);
+    if (!str)
+        return NULL;
     unsigned len = 0;
     while (len < 31 && str[len]) {
         desc[len + 1] = (uint8_t)str[len];

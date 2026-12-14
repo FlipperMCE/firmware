@@ -1,4 +1,4 @@
-#include "usb_ftdi_tusb.h"
+#include "usb_ftdi.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +7,7 @@
 #include "bigmem.h"
 #include "ini.h"
 #include "sd.h"
+#include "usb_device.h"
 
 #include "pico/time.h"
 
@@ -105,15 +106,15 @@ static const uint8_t config_desc[] = {
     7, TUSB_DESC_ENDPOINT, EP_OUT, TUSB_XFER_BULK, U16_TO_U8S_LE(PACKET), 0,
 };
 
-const uint8_t *usb_ftdi_device_descriptor(void) {
+static const uint8_t *usb_ftdi_device_descriptor(void) {
     return (const uint8_t *)&cfg.device;
 }
 
-const uint8_t *usb_ftdi_config_descriptor(void) {
+static const uint8_t *usb_ftdi_config_descriptor(void) {
     return config_desc;
 }
 
-const char *usb_ftdi_string(uint8_t index) {
+static const char *usb_ftdi_string(uint8_t index) {
     return index >= 1 && index <= 3 && cfg.strings[index - 1][0] ? cfg.strings[index - 1] : NULL;
 }
 
@@ -134,12 +135,12 @@ static struct {
     uint64_t in_done_us;    /* the computer last took a transfer */
 } st;
 
-void usb_ftdi_drv_init(void) {
+static void usb_ftdi_drv_init(void) {
     memset(&st, 0, sizeof(st));
     st.latency_ms = 16;
 }
 
-void usb_ftdi_drv_reset(uint8_t rhport) {
+static void usb_ftdi_drv_reset(uint8_t rhport) {
     (void)rhport;
     usb_ftdi_drv_init();
 }
@@ -156,7 +157,7 @@ static void start_in(uint16_t len) {
     st.in_busy = usbd_edpt_xfer(0, st.ep_in, in_buf, len);
 }
 
-uint16_t usb_ftdi_drv_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint16_t max_length) {
+static uint16_t usb_ftdi_drv_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint16_t max_length) {
     const uint16_t len = sizeof(tusb_desc_interface_t) + 2 * sizeof(tusb_desc_endpoint_t);
     if (itf->bInterfaceClass != TUSB_CLASS_VENDOR_SPECIFIC || itf->bInterfaceSubClass != 0xff
         || itf->bInterfaceProtocol != 0xff || itf->bNumEndpoints != 2 || max_length < len)
@@ -167,7 +168,7 @@ uint16_t usb_ftdi_drv_open(uint8_t rhport, tusb_desc_interface_t const *itf, uin
     return len;
 }
 
-bool usb_ftdi_drv_xfer(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
+static bool usb_ftdi_drv_xfer(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
     (void)rhport;
     (void)result;
     if (ep_addr == st.ep_in) {
@@ -186,7 +187,7 @@ bool usb_ftdi_drv_xfer(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, ui
     return false;
 }
 
-bool usb_ftdi_control(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request) {
+static bool usb_ftdi_control(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request) {
     if (request->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR)
         return false;
     if (stage != CONTROL_STAGE_SETUP)
@@ -233,20 +234,20 @@ bool usb_ftdi_control(uint8_t rhport, uint8_t stage, tusb_control_request_t cons
 
 /* A tty driver (macOS, Linux) keeps reading while the port is closed, but
  * sets DTR only while it is open. Without DTR, as with D2XX: someone reads. */
-bool usb_ftdi_connected(void) {
+static bool usb_ftdi_connected(void) {
     if (st.dtr_known)
         return st.ep_in && st.dtr;
     const uint64_t window = (2u * st.latency_ms + 100u) * 1000u;
     return st.ep_in && st.in_done_us && time_us_64() - st.in_done_us < window;
 }
 
-uint32_t usb_ftdi_write_available(void) {
+static uint32_t usb_ftdi_write_available(void) {
     if (!st.ep_in || st.in_busy || time_us_64() < st.hold_until_us)
         return 0;
     return PAYLOAD_MAX - st.in_payload;
 }
 
-uint32_t usb_ftdi_write(const uint8_t *data, uint32_t len) {
+static uint32_t usb_ftdi_write(const uint8_t *data, uint32_t len) {
     uint32_t n = 0;
     while (n < len && usb_ftdi_write_available()) {
         if (st.in_len % PACKET == 0) {
@@ -261,7 +262,7 @@ uint32_t usb_ftdi_write(const uint8_t *data, uint32_t len) {
 
 /* Sends what was written; without data a status packet now and then, as the
  * chip does after its latency time, which also tells that someone reads. */
-void usb_ftdi_flush(void) {
+static void usb_ftdi_flush(void) {
     if (!st.ep_in || st.in_busy)
         return;
     if (st.in_len) {
@@ -276,11 +277,11 @@ void usb_ftdi_flush(void) {
     }
 }
 
-uint32_t usb_ftdi_read_available(void) {
+static uint32_t usb_ftdi_read_available(void) {
     return st.out_busy ? 0 : (uint32_t)(st.out_len - st.out_pos);
 }
 
-uint32_t usb_ftdi_read(uint8_t *data, uint32_t max) {
+static uint32_t usb_ftdi_read(uint8_t *data, uint32_t max) {
     uint32_t n = usb_ftdi_read_available();
     if (!n)
         return 0;
@@ -292,3 +293,29 @@ uint32_t usb_ftdi_read(uint8_t *data, uint32_t max) {
         arm_out();
     return n;
 }
+
+const usb_gecko_port_t usb_ftdi_port = {
+    usb_ftdi_connected, usb_ftdi_write_available, usb_ftdi_write,
+    usb_ftdi_flush, usb_ftdi_read_available, usb_ftdi_read,
+};
+
+/* ----------------------------------------------------------- the device */
+
+static const usbd_class_driver_t driver = {
+    .name = "FTDI",
+    .init = usb_ftdi_drv_init,
+    .reset = usb_ftdi_drv_reset,
+    .open = usb_ftdi_drv_open,
+    .control_xfer_cb = usb_ftdi_control,
+    .xfer_cb = usb_ftdi_drv_xfer,
+    .sof = NULL,
+};
+
+const usb_device_t usb_ftdi_device = {
+    .device = usb_ftdi_device_descriptor,
+    .config = usb_ftdi_config_descriptor,
+    .string = usb_ftdi_string,
+    .driver = &driver,
+    /* TinyUSB hands requests to the device here; FTDI drivers send theirs so */
+    .vendor_control = usb_ftdi_control,
+};

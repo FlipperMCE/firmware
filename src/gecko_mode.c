@@ -10,6 +10,9 @@
 #include "usb_gecko.h"
 #include "usb_session.h"
 #include "usbgecko.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#endif
 
 /* What differs between the gecko modes */
 typedef struct {
@@ -25,26 +28,27 @@ typedef struct {
 
 static const backend_t *backend;
 
-static void usb_start_profile(usb_profile_t profile) {
-    usb_gecko_reset();
+static void usb_start_profile(usb_profile_t profile, const usb_gecko_port_t *port) {
+    usb_gecko_start(port);
     usbgecko_start();
     serial_input_reset();
     usb_session_set_profile(profile);
 }
 
 static bool usb_start(void) {
-    usb_start_profile(USB_PROFILE_GECKO);
+    usb_start_profile(USB_PROFILE_GECKO, &usb_gecko_cdc_port);
     return true;
 }
 
 #if USBGECKO_FTDI
 static bool ftdi_start(void) {
-    usb_start_profile(USB_PROFILE_GECKO_FTDI);
+    usb_start_profile(USB_PROFILE_GECKO_FTDI, &usb_ftdi_port);
     return true;
 }
 #endif
 
 static void usb_stop(void) {
+    usb_gecko_stop();
     usbgecko_stop();
     serial_input_reset();
     usb_session_set_profile(USB_PROFILE_SERIAL);

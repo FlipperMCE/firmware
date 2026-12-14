@@ -3,20 +3,23 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "usb_gecko_port.h"
+
 /*
  * USB side of USB Gecko Mode: moves the GameCube's byte stream between the
- * card layer (usbgecko.h) and the second serial port of the USB Gecko
- * profile. While no terminal has the port open, the GameCube's output is
- * kept in the PSRAM (8 MB, oldest bytes dropped first) and sent once one
- * opens it. Core 0, main loop; nothing outside that profile.
+ * card layer (usbgecko.h) and a port on the computer: the second serial port
+ * (usb_gecko_cdc_port) or the FTDI device (usb_ftdi_port). While no program
+ * has the port open, the GameCube's output is kept in the PSRAM (8 MB, oldest
+ * bytes dropped first) and sent once one opens it. Core 0, main loop.
  */
+
+/* Mode start, with an empty backlog */
+void usb_gecko_start(const usb_gecko_port_t *port);
+void usb_gecko_stop(void);
 void usb_gecko_task(void);
 
-/* Mode start: forget output kept from an earlier session */
-void usb_gecko_reset(void);
-
-/* A terminal has the USB Gecko port open (DTR set) */
+/* A program on the computer has the port open */
 bool usb_gecko_connected(void);
 
-/* GameCube output kept for the terminal, in bytes */
+/* GameCube output kept for the computer, in bytes */
 uint32_t usb_gecko_backlog(void);

@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "usb_gecko_port.h"
+
 /*
  * USB Gecko Mode with an FTDI-style USB device instead of a second CDC port
  * (CMake option FLIPPERMCE_USBGECKO_FTDI). The firmware carries no USB IDs
@@ -23,11 +25,6 @@
 bool usb_ftdi_load(void);
 bool usb_ftdi_available(void);
 
-/* The byte stream, like tud_cdc_n_*() (usb_gecko.c). Connected: a program
- * on the computer has the port open (DTR), or reads it if DTR is unused. */
-bool usb_ftdi_connected(void);
-uint32_t usb_ftdi_write_available(void);
-uint32_t usb_ftdi_write(const uint8_t *data, uint32_t len);
-void usb_ftdi_flush(void);
-uint32_t usb_ftdi_read_available(void);
-uint32_t usb_ftdi_read(uint8_t *data, uint32_t max);
+/* The byte stream for usb_gecko.h. Connected: a program on the computer has
+ * the port open (DTR), or reads it if DTR is unused. */
+extern const usb_gecko_port_t usb_ftdi_port;
