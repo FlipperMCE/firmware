@@ -8,8 +8,6 @@
 #define dirty_map bigmem.gc.dirty_map
 
 #include <hardware/sync.h>
-#include <pico.h>
-#include <stdio.h>
 #include <string.h>
 
 spin_lock_t *gc_dirty_spin_lock;

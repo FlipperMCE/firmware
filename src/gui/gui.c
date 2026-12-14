@@ -1,45 +1,33 @@
 #include "gui.h"
 
-#include <game_db/game_db.h>
-#include <gc/mmceman/gc_mmceman.h>
-
-#include <gc/card_emu/gc_mc_data_interface.h>
-#include <gc/gc_cardman.h>
-
-#include <src/core/lv_disp.h>
-#include <src/core/lv_obj.h>
-#include <src/core/lv_obj_class.h>
-#include <src/core/lv_obj_style.h>
-#include <src/core/lv_obj_tree.h>
-#include <src/hal/lv_hal_disp.h>
-#include <src/misc/lv_anim.h>
-#include <src/misc/lv_area.h>
-#include <src/misc/lv_style.h>
-#include <src/misc/lv_txt.h>
-#include <src/widgets/lv_label.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "card_config.h"
-#include "config.h"
-#include "debug.h"
 #include "hardware/timer.h"
+#include "lvgl.h"
+
+#include "card_config.h"
+#include "debug.h"
+#include "device_mode.h"
+#include "game_db.h"
+#include "sd.h"
+#include "settings.h"
+#include "version.h"
+
+#include "card_emu/gc_mc_data_interface.h"
+#include "gc_cardman.h"
+#include "mmceman/gc_mmceman.h"
+#include "mmceman/gc_mmceman_block_commands.h"
+#include "sdgecko.h"
+#include "usb_gecko.h"
+#include "usbgecko.h"
+
+#include "gui_menu.h"
 #include "input.h"
 #include "oled.h"
-
-#include "settings.h"
-#include "gui_menu.h"
-#include "ui_theme_mono.h"
-
 #include "splash.h"
-#include "version/version.h"
-#include "sdgecko/sdgecko.h"
-#include "mmceman/gc_mmceman_block_commands.h"
-#include "sd.h"
-#include "device_mode.h"
-#include "usb_gecko.h"
-#include "usbgecko/usbgecko.h"
+#include "ui_theme_mono.h"
 
 #if LOG_LEVEL_GUI == 0
     #define log(x...)

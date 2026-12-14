@@ -14,9 +14,7 @@
 #include "debug.h"
 #include "sd.h"
 
-#include "hardware/sync.h"
 #include "pico/multicore.h"
-#include "pico/platform.h"
 #include "pico/time.h"
 
 /* Upper bound for Core 1 to reach a block boundary when stopping */

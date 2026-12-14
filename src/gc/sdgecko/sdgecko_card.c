@@ -45,7 +45,6 @@
 #include "hardware/structs/iobank0.h"
 #include "hardware/sync.h"
 #include "pico/multicore.h"
-#include "pico/platform.h"
 
 #include "sdgecko_spi.pio.h"
 

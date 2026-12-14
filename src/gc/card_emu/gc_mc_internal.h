@@ -1,6 +1,6 @@
 #pragma once
 
-#include "psram/psram.h"
+#include "psram.h"
 #include "debug.h"
 
 

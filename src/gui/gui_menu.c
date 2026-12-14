@@ -5,8 +5,8 @@
 
 #include <stdio.h>
 
-#include "gc/gc_cardman.h"
-#include "gc/mmceman/gc_mmceman.h"
+#include "gc_cardman.h"
+#include "mmceman/gc_mmceman.h"
 #include "input.h"
 #include "oled.h"
 #include "sd.h"
@@ -14,7 +14,7 @@
 #include "settings.h"
 #include "splash.h"
 #include "ui_menu.h"
-#include "version/version.h"
+#include "version.h"
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 

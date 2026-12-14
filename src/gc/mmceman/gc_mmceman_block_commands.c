@@ -1,7 +1,6 @@
 #include "gc_mmceman_block_commands.h"
 
 #include "pico/critical_section.h"
-#include "pico.h"
 #include "sd.h"
 
 #include <stddef.h>

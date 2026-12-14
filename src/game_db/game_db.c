@@ -1,19 +1,12 @@
 
 #include "game_db.h"
 
-#include <ctype.h>
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-#include "pico.h"
 
-#include "debug.h"
-#include "sd.h"
-#include "settings.h"
 
 #define MAX_GAME_NAME_LENGTH (127)
 #define MAX_PREFIX_LENGTH    (5)

@@ -15,12 +15,11 @@
 
 #include "gui.h"
 #include "gc.h"
-#include "gc/gc_cardman.h"
-#include "gc/gc_dirty.h"
+#include "gc_cardman.h"
+#include "gc_dirty.h"
 
 #include "input.h"
 
-#include "pico.h"
 
 #if LOG_LEVEL_MMCEMAN == 0
 #define log(x...)

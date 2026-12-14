@@ -4,12 +4,12 @@
 
 #include "gui.h"
 #include "sd.h"
-#include "sdgecko/sdgecko.h"
+#include "sdgecko.h"
 #include "serial_input.h"
 #include "settings.h"
 #include "usb_gecko.h"
 #include "usb_session.h"
-#include "usbgecko/usbgecko.h"
+#include "usbgecko.h"
 
 /* What differs between the gecko modes */
 typedef struct {

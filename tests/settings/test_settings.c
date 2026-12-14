@@ -7,7 +7,7 @@
 #include "card_config.h"
 #include "sd.h"
 #include "settings.h"
-#include "wear_leveling/wear_leveling.h"
+#include "wear_leveling.h"
 
 static uint8_t flash[48];
 static bool core1_resident;

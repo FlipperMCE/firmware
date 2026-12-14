@@ -18,7 +18,7 @@ size_t strlcpy(char *dest, const char *src, size_t size);
 HEADER
 ${CC:-cc} -std=gnu11 -O1 -g -fsanitize=address,undefined \
     -include "$tmp/compat.h" -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
-    -I"$tmp" -I"$root/src" -I"$root/ext/inih" -I"$root/ext/ESP8266SdFatWrapper/include" \
+    -I"$tmp" -I"$root/src" -I"$root/src/wear_leveling" -I"$root/src/gc" -I"$root/ext/inih" -I"$root/ext/ESP8266SdFatWrapper/include" \
     "$root/tests/settings/test_settings.c" "$root/src/settings.c" \
     "$root/src/card_config.c" "$root/ext/inih/ini.c" -o "$tmp/test_settings"
 cd "$tmp/sd"

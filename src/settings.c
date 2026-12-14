@@ -1,15 +1,15 @@
 #include "settings.h"
 
-#include <gc/gc_cardman.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "debug.h"
+#include "gc_cardman.h"
 #include "pico/multicore.h"
 #include "sd.h"
-#include "wear_leveling/wear_leveling.h"
+#include "wear_leveling.h"
 
 #include "ini.h"
 

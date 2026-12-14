@@ -24,6 +24,6 @@ ${CC:-cc} -std=gnu11 -O1 -g $sanitize -ffunction-sections -fdata-sections \
 "$tmp/test_card"
 
 ${CC:-cc} -std=gnu11 -O1 -g $sanitize -ffunction-sections -fdata-sections \
-    -I"$tmp" -I"$root/src/gc" -I"$root/src" \
+    -I"$tmp" -I"$root/src/gc" -I"$root/src/game_db" -I"$root/src/psram" -I"$root/src" \
     "$root/tests/gc/test_persistence.c" "$gc_sections" -o "$tmp/test_persistence"
 "$tmp/test_persistence"

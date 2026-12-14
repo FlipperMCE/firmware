@@ -1,11 +1,8 @@
-#include <sd.h>
-#include <settings.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "pico/critical_section.h"
-#include "pico.h"
 #include "hardware/timer.h"
 #include "gc_mc_data_interface.h"
 #include "bigmem.h"

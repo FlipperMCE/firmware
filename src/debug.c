@@ -5,7 +5,6 @@
 #include <stdarg.h>
 
 #include "oled.h"
-#include "pico.h"
 
 const char *log_level_str[] = {
     " ",

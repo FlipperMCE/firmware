@@ -14,13 +14,11 @@
 #include "mmceman/gc_mmceman_block_commands.h"
 #include "pico/critical_section.h"
 #include "pico/multicore.h"
-#include "pico.h"
 #include "gc_mc_internal.h"
 #include "gc_unlock.h"
 #include "gc_mc_spi.pio.h"
 #include "pico/time.h"
 
-#include <settings.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>

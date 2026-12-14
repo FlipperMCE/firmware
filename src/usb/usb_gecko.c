@@ -2,7 +2,7 @@
 
 #include "psram.h"
 #include "usb_session.h"
-#include "usbgecko/usbgecko.h"
+#include "usbgecko.h"
 #include "tusb.h"
 
 /* The second serial port of the USB Gecko profile */

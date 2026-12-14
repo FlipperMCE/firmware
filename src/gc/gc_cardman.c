@@ -9,15 +9,14 @@
 #include "card_emu/gc_mc_data_interface.h"
 
 #include "debug.h"
-#include "game_db/game_db.h"
+#include "game_db.h"
 #include "hardware/timer.h"
 
 #include "gc_dirty.h"
-#include "psram/psram.h"
+#include "psram.h"
 
 #include "sd.h"
 #include "settings.h"
-#include "util.h"
 #include "card_config.h"
 
 #if LOG_LEVEL_GC_CM == 0

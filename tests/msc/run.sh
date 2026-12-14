@@ -10,5 +10,5 @@ ${CC:-cc} -std=c11 -O1 -g $sanitize -Wall -Wextra -Werror \
 "$bin"
 ${CC:-cc} -std=c11 -O1 -g $sanitize -Wall -Wextra -Werror \
   -I"$root/tests/msc/include" -I"$root/src/usb" -I"$root/src/gc" -I"$root/src" -I"$root/src/gui" \
-  "$root/src/usb/usb_mass.c" "$root/src/device_mode.c" "$root/tests/msc/test_usb_handoff.c" -o "$bin"
+  "$root/src/usb_mass.c" "$root/src/device_mode.c" "$root/tests/msc/test_usb_handoff.c" -o "$bin"
 "$bin"

@@ -5,7 +5,7 @@
 #include <stdio.h>
 
 #include "sd.h"
-#include "game_db/game_db.h"
+#include "game_db.h"
 
 uint16_t swap16(uint16_t data)
 {

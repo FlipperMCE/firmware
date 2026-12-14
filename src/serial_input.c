@@ -19,13 +19,13 @@
 #include "gc_cardman.h"
 #include "mmceman/gc_mmceman.h"
 #include "sd.h"
-#include "sdgecko/sdgecko.h"
+#include "sdgecko.h"
 #include "usb_session.h"
-#include "usbgecko/usbgecko.h"
+#include "usbgecko.h"
 #if USBGECKO_FTDI
 #include "usb_ftdi.h"
 #endif
-#include "version/version.h"
+#include "version.h"
 
 #define SERIAL_INPUT_BUFFER_SIZE 256
 #define SERIAL_INPUT_MAX_ARGS    8

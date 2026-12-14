@@ -54,7 +54,7 @@ target_link_libraries(sd_fat
             pico_stdlib
             hardware_spi)
 
-target_link_libraries(sd_fat PRIVATE flippermce_common)
+target_link_libraries(sd_fat PRIVATE flippermce_headers)
 
 target_compile_definitions(sd_fat PRIVATE NUM_FILES=16)
 
@@ -69,3 +69,6 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lvgl EXCLUDE_FROM_ALL)
 add_library(inih STATIC ${CMAKE_CURRENT_SOURCE_DIR}/inih/ini.c)
 target_link_libraries(inih PRIVATE sd_fat)
 target_include_directories(inih PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inih)
+
+add_library(fnv STATIC ${CMAKE_CURRENT_SOURCE_DIR}/fnv/hash_64a.c)
+target_include_directories(fnv PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fnv)

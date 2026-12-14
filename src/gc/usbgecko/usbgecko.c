@@ -18,9 +18,7 @@
 
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
-#include "hardware/sync.h"
 #include "pico/multicore.h"
-#include "pico/platform.h"
 #include "pico/time.h"
 
 #include "usbgecko_exi.pio.h"
