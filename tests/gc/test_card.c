@@ -294,7 +294,7 @@ static void deselect(void) {
     on_spin = finish_psram_irq;
 }
 
-/* What wait_for_command() leaves for the next command */
+/* What gc_receiveFirst() leaves for the next command */
 static void select_again(void) {
     reset = 0;
     rx_done = false;
@@ -367,7 +367,7 @@ static void finish_write_payload(void) {
 static void test_write_command(void) {
     dirty_count = available_count = psram_writes = 0;
     card_state = CARD_READY | CARD_UNLOCKED;
-    interrupt_enabled = true;
+    interrupt_enable = 1;
     int_fifo = false;
     int_raises = 0;
     initial_rx_level = 0;
@@ -389,7 +389,7 @@ static void test_write_command(void) {
 
 static void test_card_completion(void) {
     card_state = CARD_READY | CARD_UNLOCKED;
-    interrupt_enabled = true;
+    interrupt_enable = 1;
     int_fifo = false;
     int_raises = 0;
     now = UINT32_MAX - 990;
@@ -410,10 +410,10 @@ static void test_card_completion(void) {
 
     /* Only while the host enabled the interrupt (0x81) */
     int_fifo = false;
-    interrupt_enabled = false;
+    interrupt_enable = 0;
     schedule_completion(CARD_WRITE_DONE, 0);
     assert(int_raises == 1 && !int_fifo);
-    interrupt_enabled = true;
+    interrupt_enable = 1;
     schedule_completion(CARD_WRITE_DONE, 0);
     assert(int_raises == 2 && int_fifo);
 }
@@ -523,9 +523,9 @@ static void test_card_switch(void) {
     assert(!card_present && !pins[PIN_MC_CONNECTED]);
     cardman_idle = true;
     card_state = 0;
-    interrupt_enabled = true;
+    interrupt_enable = 1;
     card_presence();
-    assert(card_present && pins[PIN_MC_CONNECTED] && card_state == CARD_READY && !interrupt_enabled);
+    assert(card_present && pins[PIN_MC_CONNECTED] && card_state == CARD_READY && !interrupt_enable);
     assert(!int_fifo);
     gc_mmceman_block_cancel();
 
@@ -638,9 +638,9 @@ int main(void) {
     int_driver.sm = 3;
     static iobank0_mock_t iobank0;
     iobank0_hw = &iobank0;
-    dma_wait_chan = EXI_WAIT;
-    dma_write_chan = EXI_WRITE;
-    dma_block_read_chan = EXI_READ;
+    DMA_WAIT_CHAN = EXI_WAIT;
+    DMA_WRITE_CHAN = EXI_WRITE;
+    DMA_BLOCK_READ_CHAN = EXI_READ;
     PIO_SPI_DMA_TX_CMD_CHAN = QSPI_TX_CMD;
     PIO_SPI_DMA_RX_CMD_CHAN = QSPI_RX_CMD;
     PIO_SPI_DMA_TX_DATA_CHAN = QSPI_TX;

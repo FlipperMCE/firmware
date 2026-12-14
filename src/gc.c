@@ -76,7 +76,8 @@ void gc_card_init(void) {
     }
     gc_dirty_clear();
     gc_open_card();
-    gc_memory_card_start();
+    multicore_launch_core1(gc_memory_card_main);
+    gc_memory_card_enter();
     card_running = true;
 }
 
@@ -139,7 +140,9 @@ bool gc_card_task(void) {
 void gc_card_deinit(void) {
     if (settings_get_mode(true) == DEVICE_MODE_MMCE_EXCLUSIVE)
         return; /* Core 1 keeps answering the console */
-    gc_memory_card_stop(); /* Core 1 and PIO0 for the next mode */
+    /* Core 1 and PIO0 for the next mode */
+    multicore_reset_core1();
+    gc_memory_card_unload();
     card_running = false;
     card_stopped_at = time_us_64();
 }

@@ -9,9 +9,9 @@
 #include <stdbool.h>
 
 
-extern uint dma_wait_chan;
-extern uint dma_write_chan;
-extern uint dma_block_read_chan;
+extern uint DMA_WAIT_CHAN;
+extern uint DMA_WRITE_CHAN;
+extern uint DMA_BLOCK_READ_CHAN;
 
 bool gc_mc_start_dma(uint channel);
 bool gc_mc_wait_dma(uint channel);
@@ -46,7 +46,7 @@ bool gc_mc_wait_dma(uint channel);
 #define _ROTL(v,s) \
     (s&31 ? ((uint32_t)v<<s)|((uint32_t)v>>(0x20-s)) : v)
 
-enum { RECEIVE_RESET, RECEIVE_OK };
+enum { RECEIVE_RESET, RECEIVE_EXIT, RECEIVE_OK };
 
 extern volatile int reset;
 extern int unlock_stage;
