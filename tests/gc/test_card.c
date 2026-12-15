@@ -60,7 +60,10 @@ bool gc_cardman_is_accessible(void) { return !gc_mmceman_block_is_exclusive(); }
 bool gc_cardman_needs_update(void) { return false; }
 static bool cardman_idle = true;
 int unlock_stage; /* gc_unlock.c */
-bool mc_unlock_update_flash_id(void) { return false; }
+/* gc_unlock.c: whether the plugged card needs an unlock (another flash ID,
+ * or none unlocked yet) */
+static bool unlock_kept;
+bool mc_unlock_update_flash_id(void) { return !unlock_kept; }
 bool gc_cardman_is_idle(void) { return cardman_idle; }
 
 bool sd_read_sector_timeout(uint32_t sector, uint8_t *buf, uint32_t timeout_ms) {
@@ -565,6 +568,17 @@ static void test_card_switch(void) {
     gc_memory_card_enter();
     core1_switch();
     assert(card_present && int_fifo);
+    int_fifo = false;
+
+    /* A card with the flash ID of the last unlock comes back unlocked */
+    unlock_kept = true;
+    assert(!gc_memory_card_exit());
+    core1_switch();
+    assert(gc_memory_card_exit());
+    gc_memory_card_enter();
+    core1_switch();
+    assert(card_present && card_state == (CARD_READY | CARD_UNLOCKED));
+    unlock_kept = false;
     int_fifo = false;
 }
 
