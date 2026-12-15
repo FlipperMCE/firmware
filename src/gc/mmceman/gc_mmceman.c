@@ -71,7 +71,8 @@ static bool select_game(const char *requested_id, uint16_t channel) {
 }
 
 bool gc_mmceman_storage_idle(void) {
-    return mmceman_cmd == 0 && gc_cardman_is_idle() && !gc_cardman_needs_update() &&
+    return mmceman_cmd == 0 && !card_unplugging && !card_unplugged_until &&
+           gc_cardman_is_idle() && !gc_cardman_needs_update() &&
            !gc_mmceman_block_is_exclusive() && gc_mmceman_block_idle() &&
            !gc_mc_data_interface_write_occured() && !gc_dirty_activity;
 }
@@ -157,7 +158,7 @@ void gc_mmceman_task(void) {
             card_unplugged_until = 0;
             gui_request_refresh();
             gc_open_card();
-            gc_memory_card_plug();
+            gc_memory_card_enter();
         }
     } else if (card_unplugging
         || (gc_cardman_needs_update()
@@ -165,7 +166,7 @@ void gc_mmceman_task(void) {
             && gc_cardman_is_idle()
             && (mmceman_switching_timeout < time_us_64())
             && !input_is_any_down())) {
-        card_unplugging = !gc_memory_card_unplug();
+        card_unplugging = !gc_memory_card_exit();
         if (card_unplugging)
             return;
 
@@ -174,7 +175,7 @@ void gc_mmceman_task(void) {
         if (!gc_cardman_close()) {
             log(LOG_ERROR, "%s: could not persist the current card\n", __func__);
             mmceman_switching_timeout = time_us_64() + 500000;
-            gc_memory_card_plug();
+            gc_memory_card_enter();
             return;
         }
 

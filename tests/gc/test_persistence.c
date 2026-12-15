@@ -80,13 +80,13 @@ void psram_write_dma(uint32_t addr, void *buf, size_t size, void (*cb)(void)) {
 }
 
 /* worker_running: the card is on the bus */
-bool gc_memory_card_unplug(void) {
+bool gc_memory_card_exit(void) {
     assert(worker_running);
     worker_running = false;
     return true;
 }
 
-void gc_memory_card_plug(void) {
+void gc_memory_card_enter(void) {
     assert(!worker_running && mounted);
     worker_running = true;
 }

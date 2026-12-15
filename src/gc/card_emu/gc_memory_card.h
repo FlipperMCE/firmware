@@ -9,6 +9,3 @@ void gc_memory_card_main(void);
 bool gc_memory_card_exit(void);
 void gc_memory_card_enter(void);
 void gc_memory_card_unload(void);
-bool gc_memory_card_running(void);
-bool gc_memory_card_unplug(void);
-void gc_memory_card_plug(void);
