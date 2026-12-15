@@ -152,7 +152,9 @@ void gc_mmceman_task(void) {
     }
 
     /* The card leaves the bus while the next one loads. Memory card mode keeps
-     * serving MMCE block requests until it has. */
+     * serving MMCE block requests until it has. Not while the card leaves for
+     * another mode (gc_memory_card_wanted()): the switch would plug it in
+     * again, or open a card after the mode has closed it. */
     if (card_unplugged_until) {
         if (time_us_64() >= card_unplugged_until) {
             card_unplugged_until = 0;
@@ -162,6 +164,7 @@ void gc_mmceman_task(void) {
         }
     } else if (card_unplugging
         || (gc_cardman_needs_update()
+            && gc_memory_card_wanted()
             && !gc_mmceman_block_is_exclusive()
             && gc_cardman_is_idle()
             && (mmceman_switching_timeout < time_us_64())

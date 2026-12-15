@@ -1062,6 +1062,11 @@ bool gc_memory_card_exit(void) {
     return true;
 }
 
+/* Whether the card is to be on the bus: entered, and no exit asked for */
+bool gc_memory_card_wanted(void) {
+    return card_wanted;
+}
+
 /* Back on the bus once the card has loaded: after
  * multicore_launch_core1(gc_memory_card_main), or after an exit. Also
  * withdraws an exit that is still waiting. */
