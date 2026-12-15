@@ -5,8 +5,8 @@
 #include "../../src/gc/card_emu/gc_memory_card.c"
 #include "../../src/gc/card_emu/gc_mc_data_interface.c"
 #include "../../src/gc/mmceman/gc_mmceman_block_commands.c"
-#include "../../src/psram/pio_qspi.c"
-#include "../../src/psram/psram.c"
+#include "../../ext/mce_common/psram/pio_qspi.c"
+#include "../../ext/mce_common/psram/psram.c"
 
 enum { EXI_WAIT, EXI_WRITE, EXI_READ, QSPI_TX_CMD, QSPI_RX_CMD, QSPI_TX, QSPI_RX };
 static struct {

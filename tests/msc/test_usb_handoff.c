@@ -13,6 +13,7 @@
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "hardware/structs/bus_ctrl.h"
 
@@ -130,7 +131,8 @@ bool clock_configure(int clk, uint32_t src, uint32_t auxsrc, uint32_t src_freq, 
 uint32_t clock_get_hz(int clk) { (void)clk; return 240000000u; }
 void usb_session_init(void) {}
 void usb_session_task(void) {}
-void psram_init(void) {}
+bool psram_init(void) { return true; }
+void fatal(const char *format, ...) { (void)format; abort(); }
 void game_db_init(void) {}
 void gc_init(void) {}
 void oled_task(void) {}

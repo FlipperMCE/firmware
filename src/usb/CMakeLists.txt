@@ -7,22 +7,20 @@ target_sources(flippermce_usb INTERFACE
     usb_reset.c
     usb_gecko.c
     usb_gecko_cdc.c
-    usb_storage.c
-    # See __wrap_dcd_edpt_clear_stall
-    usb_dcd_clear_stall.c)
+    usb_storage.c)
 
 target_include_directories(flippermce_usb INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(flippermce_usb INTERFACE
         tinyusb_device
+        mce_usb
         tinyusb_board
         flippermce_common
         gc_usbgecko
-        psram
+        mce_psram
         sd_fat
         pico_stdlib
         pico_unique_id
         pico_usb_reset_interface_headers)
-target_link_options(flippermce_usb INTERFACE -Wl,--wrap=dcd_edpt_clear_stall)
 
 if (FLIPPERMCE_USBGECKO_FTDI)
     target_sources(flippermce_usb INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/usb_ftdi.c)

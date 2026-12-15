@@ -177,7 +177,8 @@ int main() {
     printf("FlipperMCE HW Variant: %s\n", flippermce_variant);
 
     settings_init();
-    psram_init();
+    if (!psram_init())
+        fatal("PSRAM failed its test");
 #if !FLIPPER
     game_db_init();
 #endif

@@ -14,7 +14,7 @@ target_link_libraries(gc_card INTERFACE
     flippermce_common
     flippermce_gui
     game_db
-    psram
+    mce_psram
     sd_fat
     pico_stdlib
     pico_multicore

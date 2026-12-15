@@ -15,6 +15,14 @@ if (DEBUG_USB_UART)
 endif()
 
 
+# Code shared with sd2psXtd (ext/mce_common), built against the headers here
+add_library(mce_port INTERFACE)
+target_link_libraries(mce_port INTERFACE flippermce_headers)
+target_compile_definitions(mce_port INTERFACE WITH_GUI=1)
+set(MCE_LV_MEM_SIZE_KB 48 CACHE STRING "LVGL heap in KiB" FORCE)
+set(MCE_OLED_DMA ${FLIPPERMCE_OLED_DMA} CACHE BOOL "" FORCE)
+add_subdirectory(${PROJECT_SOURCE_DIR}/ext/mce_common ${CMAKE_BINARY_DIR}/mce_common)
+
 # Shared by all units: settings, card configuration, debug output, helpers
 add_library(flippermce_common INTERFACE)
 target_sources(flippermce_common INTERFACE
@@ -29,7 +37,7 @@ target_link_libraries(flippermce_common INTERFACE
         flippermce_gui
         gc_card
         game_db
-        wear_leveling
+        mce_wear_leveling
         sd_fat
         inih
         pico_stdlib
@@ -37,9 +45,7 @@ target_link_libraries(flippermce_common INTERFACE
         hardware_flash)
 
 add_subdirectory(version)
-add_subdirectory(wear_leveling)
 add_subdirectory(game_db)
-add_subdirectory(psram)
 add_subdirectory(usb)
 add_subdirectory(gc)
 add_subdirectory(gui)
