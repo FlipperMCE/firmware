@@ -1,0 +1,5 @@
+# Settings storage in flash (from QMK)
+add_library(wear_leveling INTERFACE)
+target_sources(wear_leveling INTERFACE wear_leveling.c wear_leveling_rp2040_flash.c)
+target_include_directories(wear_leveling INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(wear_leveling INTERFACE flippermce_common fnv pico_stdlib hardware_flash hardware_sync)

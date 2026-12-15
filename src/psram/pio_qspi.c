@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include <stdbool.h>
-#include <stdio.h>
+#include <stdatomic.h>
 
 #include "pico/time.h"
 #include "pio_qspi.h"
 #include "config.h"
 #include "hardware/dma.h"
+#include "hardware/sync.h"
 
 
 int PIO_SPI_DMA_TX_CMD_CHAN = -1;
@@ -17,8 +18,29 @@ int PIO_SPI_DMA_RX_CMD_CHAN = -1;
 int PIO_SPI_DMA_TX_DATA_CHAN = -1;
 int PIO_SPI_DMA_RX_DATA_CHAN = -1;
 
-#define QSPI_DAT_MASK ((1 << (PSRAM_DAT+0)) | (1 << (PSRAM_DAT+1)) | (1 << (PSRAM_DAT+2)) | (1 << (PSRAM_DAT+3)))
 #define WAIT_CYCLES (4)
+
+/*
+ * The data pins' direction, with one SET from the state machine (its SET
+ * pins are the data pins, see pio_qspi_dma_init()). SCK stays low (side 0).
+ * Only while the state machine waits at `out` for data, see wait_cmd_sent().
+ */
+static inline void __time_critical_func(set_data_pindirs)(const pio_spi_inst_t *spi, bool out) {
+    pio_sm_exec(spi->pio, spi->sm, pio_encode_set(pio_pindirs, out ? 0xfu : 0u));
+}
+
+/* Until every bit written is on the bus: the TX FIFO is empty and the state
+ * machine waits at `out` for more (TXSTALL), with SCK low. The bytes it read
+ * meanwhile stay in the RX FIFO: the reads after the command count them as
+ * wait cycles (WAIT_CYCLES, `i < 4`). */
+static inline void __time_critical_func(wait_cmd_sent)(const pio_spi_inst_t *spi) {
+    const uint32_t stall = 1u << (PIO_FDEBUG_TXSTALL_LSB + spi->sm);
+    while (!pio_sm_is_tx_fifo_empty(spi->pio, spi->sm))
+        tight_loop_contents();
+    spi->pio->fdebug = stall;
+    while (!(spi->pio->fdebug & stall))
+        tight_loop_contents();
+}
 
 void __time_critical_func(pio_spi_write8_read8_blocking)(const pio_spi_inst_t *spi, uint8_t *src, size_t srclen, uint8_t *dst,
                                                          size_t dstlen) {
@@ -48,8 +70,7 @@ void __time_critical_func(pio_qspi_write8_read8_blocking)(const pio_spi_inst_t *
     io_rw_8 *txfifo = (io_rw_8 *) &spi->pio->txf[spi->sm];
     io_rw_8 *rxfifo = (io_rw_8 *) &spi->pio->rxf[spi->sm];
 
-    // TODO: this should be done nicer. while it's safe (since we drive the clock), it can be done much faster
-    pio_sm_set_pindirs_with_mask(spi->pio, spi->sm, QSPI_DAT_MASK, QSPI_DAT_MASK);
+    set_data_pindirs(spi, true);
 
     for (int i = 0; i < 4;) {
         if (!pio_sm_is_tx_fifo_full(spi->pio, spi->sm)) {
@@ -67,8 +88,8 @@ void __time_critical_func(pio_qspi_write8_read8_blocking)(const pio_spi_inst_t *
         }
     }
 
-    // TODO: this should be done nicer. while it's safe (since we drive the clock), it can be done much faster
-    pio_sm_set_pindirs_with_mask(spi->pio, spi->sm, 0, QSPI_DAT_MASK);
+    wait_cmd_sent(spi);
+    set_data_pindirs(spi, false);
 
     int i = 0;
     while (dstlen) {
@@ -97,12 +118,11 @@ void __time_critical_func(pio_qspi_write8_dma)(const pio_spi_inst_t *spi, uint32
     io_rw_8 *txfifo = (io_rw_8 *) &spi->pio->txf[spi->sm];
     io_rw_8 *rxfifo = (io_rw_8 *) &spi->pio->rxf[spi->sm];
 
-    if (dma_channel_is_busy((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN)) printf("WARNING!!!DMA ALREADY ACTIVE!!!!!!!!!\n");
-    while (dma_active) {tight_loop_contents();};
     dma_active = true;
     dma_done_cb = cb;
+    gpio_put(spi->cs_pin, 0);
 
-    pio_sm_set_pindirs_with_mask(spi->pio, spi->sm, QSPI_DAT_MASK, QSPI_DAT_MASK);
+    set_data_pindirs(spi, true);
 
     static uint8_t cmd_write[4] = { 0x38 };
     cmd_write[1] = (addr & 0xFF0000) >> 16;
@@ -132,12 +152,11 @@ void __time_critical_func(pio_qspi_read8_dma)(const pio_spi_inst_t *spi, uint32_
     io_rw_8 *txfifo = (io_rw_8 *) &spi->pio->txf[spi->sm];
     io_rw_8 *rxfifo = (io_rw_8 *) &spi->pio->rxf[spi->sm];
 
-    if (dma_active) printf("WARNING!!!DMA ALREADY ACTIVE!!!!!!!!!\n");
-    while (dma_active) {tight_loop_contents();};
     dma_active = true;
     dma_done_cb = cb;
+    gpio_put(spi->cs_pin, 0);
 
-    pio_sm_set_pindirs_with_mask(spi->pio, spi->sm, QSPI_DAT_MASK, QSPI_DAT_MASK);
+    set_data_pindirs(spi, true);
 
     uint8_t cmd_read[4] = { 0xEB, (addr & 0xFF0000) >> 16, (addr & 0xFF00) >> 8, (addr & 0xFF) };
     for (int i = 0; i < 4;) {
@@ -148,7 +167,9 @@ void __time_critical_func(pio_qspi_read8_dma)(const pio_spi_inst_t *spi, uint32_
         }
     }
 
-    pio_sm_set_pindirs_with_mask(spi->pio, spi->sm, 0, QSPI_DAT_MASK);
+    /* The command is out before the data pins turn around */
+    wait_cmd_sent(spi);
+    set_data_pindirs(spi, false);
 
 //    dma_claim_mask(1 << PIO_SPI_DMA_TX_DATA_CHAN | 1 << PIO_SPI_DMA_TX_CMD_CHAN | 1 << PIO_SPI_DMA_RX_DATA_CHAN | 1 << PIO_SPI_DMA_RX_CMD_CHAN );
 
@@ -175,19 +196,22 @@ static void __time_critical_func(dma_rx_done)(void) {
     if (dma_channel_get_irq0_status((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN)) {
         dma_channel_acknowledge_irq0((uint8_t)PIO_SPI_DMA_RX_DATA_CHAN);
         gpio_put(PSRAM_CS, 1);
-        //dma_unclaim_mask(1 << PIO_SPI_DMA_TX_DATA_CHAN | 1 << PIO_SPI_DMA_TX_CMD_CHAN | 1 << PIO_SPI_DMA_RX_DATA_CHAN | 1 << PIO_SPI_DMA_RX_CMD_CHAN );
-
-        dma_active = false;
         if (dma_done_cb)
             dma_done_cb();
+
+        /* The next transfer can start only after CS and the callback are done. */
+        atomic_thread_fence(memory_order_release);
+        dma_active = false;
     }
 }
 
-bool __time_critical_func(pio_qspi_dma_active)() {
+bool __time_critical_func(pio_qspi_dma_active)(void) {
     return dma_active;
 }
 
 void pio_qspi_dma_init(const pio_spi_inst_t *spi) {
+    /* set_data_pindirs(): the program uses no SET otherwise */
+    pio_sm_set_set_pins(spi->pio, spi->sm, PSRAM_DAT, 4);
     //dma_claim_mask(1 << PIO_SPI_DMA_TX_DATA_CHAN | 1 << PIO_SPI_DMA_TX_CMD_CHAN | 1 << PIO_SPI_DMA_RX_DATA_CHAN | 1 << PIO_SPI_DMA_RX_CMD_CHAN );
     PIO_SPI_DMA_TX_DATA_CHAN = dma_claim_unused_channel(true);
     PIO_SPI_DMA_RX_CMD_CHAN = dma_claim_unused_channel(true);

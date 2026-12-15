@@ -1,19 +1,12 @@
 
 #include "game_db.h"
 
-#include <ctype.h>
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-#include "pico/platform.h"
 
-#include "debug.h"
-#include "sd.h"
-#include "settings.h"
 
 #define MAX_GAME_NAME_LENGTH (127)
 #define MAX_PREFIX_LENGTH    (5)
@@ -31,7 +24,7 @@ typedef struct {
 } game_lookup;
 
 static char game_id_buffer[4U] = {0x00};
-static char game_id_region_buffer[3U] = {0x00};
+static char game_id_region_buffer[4U] = {0x00};
 static game_lookup current_game;
 
 
@@ -118,12 +111,8 @@ static game_lookup find_game_lookup(const char* game_id) {
     return ret;
 }
 
-void game_db_get_current_name(char* const game_name) {
-    strlcpy(game_name, "", MAX_GAME_NAME_LENGTH);
-
-    if ((current_game.name != NULL) && (current_game.name[0] != 0)) {
-        strlcpy(game_name, current_game.name, MAX_GAME_NAME_LENGTH);
-    }
+void game_db_get_current_name(char *game_name, size_t size) {
+    strlcpy(game_name, current_game.name ? current_game.name : "", size);
 }
 
 void game_db_get_current_id(const char** const id, const char** region) {

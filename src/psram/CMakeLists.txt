@@ -1,13 +1,12 @@
-add_library(psram STATIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/psram.c
-            ${CMAKE_CURRENT_SOURCE_DIR}/pio_qspi.c)
+# PSRAM over PIO1 (QSPI)
+add_library(psram INTERFACE)
+target_sources(psram INTERFACE psram.c pio_qspi.c)
 
-target_include_directories(psram PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-
-target_link_libraries(psram PRIVATE
-                        hardware_pio
-                        hardware_dma
-                        flippermce_common
-                        )
+target_include_directories(psram INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(psram INTERFACE
+    flippermce_common
+    pico_stdlib
+    hardware_pio
+    hardware_dma)
 
 pico_generate_pio_header(psram ${CMAKE_CURRENT_LIST_DIR}/qspi.pio)
