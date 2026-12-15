@@ -410,9 +410,9 @@ static void __time_critical_func(schedule_interrupt)(uint8_t result, uint32_t de
     restore_interrupts(irq_state);
 }
 
-/* MMCE: the result is ready once the host has deselected */
+/* MMCE: the result is ready. int_driver holds the pulse until the host has
+ * deselected; the next MMCE command reads mce_interrupt_pending. */
 static void __time_critical_func(notify_mce)(void) {
-    wait_for_deselect();
     mce_interrupt_pending = true;
     raise_interrupt();
 }
@@ -437,9 +437,10 @@ static void mc_generateId(void) {
 
 /* The card is (back) on the bus, freshly loaded */
 static void __time_critical_func(plug_card)(void) {
+    bool flashIdChanged = mc_unlock_update_flash_id();
     card_present = true;
     mc_generateId();
-    card_state = CARD_READY;
+    card_state = CARD_READY | (flashIdChanged ? 0 : CARD_UNLOCKED);
     unlock_stage = 0;
     interrupt_enable = 0;
     gpio_put(PIN_MC_CONNECTED, 1);

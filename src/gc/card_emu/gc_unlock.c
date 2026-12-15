@@ -2,6 +2,7 @@
 #include "gc_unlock.h"
 #include <debug.h>
 #include <stdint.h>
+#include <string.h>
 #include "card_emu/gc_mc_data_interface.h"
 #include "gc_memory_card.h"
 #include "gc_mc_internal.h"
@@ -166,6 +167,21 @@ static void __time_critical_func(update_cipher)(uint32_t* cipher, uint32_t count
  */
 
 static uint8_t card_flash_id[12] __attribute__((aligned(4)));
+static bool    flash_id_unlocked_successfully = false;
+
+bool __time_critical_func(mc_unlock_update_flash_id)(void) {
+    uint8_t new_flash_id[12] = { 0 };
+    bool changed = !flash_id_unlocked_successfully;
+    gc_mc_data_interface_setup_read_page(0, false);
+    volatile gc_mcdi_page_t *page = gc_mc_data_interface_get_page();
+    gc_mc_data_interface_wait_for_byte(20);
+    extract_flash_id(new_flash_id, (uint8_t *)page->data, swap64(*(uint64_t *)&page->data[12]));
+    changed = (memcmp(new_flash_id, card_flash_id, sizeof(card_flash_id)) != 0) || changed;
+    flash_id_unlocked_successfully = !changed;
+    memcpy(card_flash_id, new_flash_id, sizeof(card_flash_id));
+    return changed;
+}
+
 
 /* Message 1, called with the latency DMA running */
 void __time_critical_func(mc_unlock_stage_0)(uint32_t address) {
@@ -174,10 +190,7 @@ void __time_critical_func(mc_unlock_stage_0)(uint32_t address) {
     initial_length_u32 = 0U;
     unlock_stage = 0;
 
-    gc_mc_data_interface_setup_read_page(0, false);
-    volatile gc_mcdi_page_t *page = gc_mc_data_interface_get_page();
-    gc_mc_data_interface_wait_for_byte(20);
-    extract_flash_id(card_flash_id, (uint8_t *)page->data, swap64(*(uint64_t *)&page->data[12]));
+    (void)mc_unlock_update_flash_id();
 
     if (!gc_mc_wait_dma(DMA_WAIT_CHAN) || reset)
         return;
@@ -231,6 +244,7 @@ void __time_critical_func(mc_unlock)(void) {
         default:
             card_state |= CARD_UNLOCKED | CARD_READY;
             unlock_stage = 0;
+            flash_id_unlocked_successfully = true;
             log(LOG_TRACE, "Unlocked\n");
             break;
     }

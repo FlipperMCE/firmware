@@ -60,6 +60,7 @@ bool gc_cardman_is_accessible(void) { return !gc_mmceman_block_is_exclusive(); }
 bool gc_cardman_needs_update(void) { return false; }
 static bool cardman_idle = true;
 int unlock_stage; /* gc_unlock.c */
+bool mc_unlock_update_flash_id(void) { return false; }
 bool gc_cardman_is_idle(void) { return cardman_idle; }
 
 bool sd_read_sector_timeout(uint32_t sector, uint8_t *buf, uint32_t timeout_ms) {
