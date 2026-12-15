@@ -17,10 +17,14 @@ typedef struct {
 typedef void (*gpio_irq_callback_t)(uint, uint32_t);
 typedef int dma_channel_config;
 typedef int critical_section_t;
+/* pio_qspi_dma_abort(); the tests do not cancel transfers */
+static struct { volatile uint32_t abort; } dma_hw_mock;
+#define dma_hw (&dma_hw_mock)
 
 #define __time_critical_func(name) name
 #define __no_inline_not_in_flash_func(name) name
 #define DPRINTF(...) ((void)0)
+#define QPRINTF(...) ((void)0)
 #define fatal(...) abort()
 #define PIN_GC_SEL 1
 #define PIN_GC_CLK 2

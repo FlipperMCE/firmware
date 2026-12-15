@@ -59,16 +59,6 @@ target_link_libraries(sd_fat PRIVATE flippermce_headers)
 target_compile_definitions(sd_fat PRIVATE NUM_FILES=16)
 
 
-add_library(ssd1306 STATIC ${CMAKE_CURRENT_SOURCE_DIR}/ssd1306/ssd1306.c)
-target_link_libraries(ssd1306 pico_stdlib hardware_i2c)
-target_include_directories(ssd1306 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ssd1306)
-
-set(LV_CONF_PATH ${PROJECT_SOURCE_DIR}/src/gui/lv_conf.h CACHE STRING "" FORCE)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lvgl EXCLUDE_FROM_ALL)
-
 add_library(inih STATIC ${CMAKE_CURRENT_SOURCE_DIR}/inih/ini.c)
 target_link_libraries(inih PRIVATE sd_fat)
 target_include_directories(inih PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inih)
-
-add_library(fnv STATIC ${CMAKE_CURRENT_SOURCE_DIR}/fnv/hash_64a.c)
-target_include_directories(fnv PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/fnv)

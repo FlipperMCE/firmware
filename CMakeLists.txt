@@ -55,7 +55,7 @@ target_link_libraries(${TARGET_NAME} PRIVATE
     gc_sdgecko
     gc_usbgecko
     game_db
-    psram
+    mce_psram
     sd_fat
     pico_stdlib
     pico_multicore)
