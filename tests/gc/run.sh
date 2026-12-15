@@ -27,3 +27,15 @@ ${CC:-cc} -std=gnu11 -O1 -g $sanitize -ffunction-sections -fdata-sections \
     -I"$tmp" -I"$root/src/gc" -I"$root/src/game_db" -I"$root/src/psram" -I"$root/src" \
     "$root/tests/gc/test_persistence.c" "$gc_sections" -o "$tmp/test_persistence"
 "$tmp/test_persistence"
+
+# gc.c with the card and Core 1 stubbed: empty stand-ins for their headers
+mkdir -p "$tmp/stop/pico" "$tmp/stop/card_emu" "$tmp/stop/mmceman"
+for header in pico/multicore.h pico/time.h gui.h sd.h gc_cardman.h gc_dirty.h \
+    card_emu/gc_mc_data_interface.h card_emu/gc_memory_card.h \
+    mmceman/gc_mmceman.h mmceman/gc_mmceman_block_commands.h; do
+    : > "$tmp/stop/$header"
+done
+${CC:-cc} -std=gnu11 -O1 -g $sanitize -I"$tmp/stop" -I"$root/src" \
+    "$root/tests/gc/test_mode_stop.c" -o "$tmp/test_mode_stop"
+"$tmp/test_mode_stop" > /dev/null
+echo "Memory card mode stop tests passed"
