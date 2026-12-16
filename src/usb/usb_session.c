@@ -1,5 +1,6 @@
 #include "usb_session.h"
 
+#include "hardware/structs/usb.h"
 #include "pico/stdio/driver.h"
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
@@ -8,6 +9,15 @@
 
 static usb_profile_t profile;
 static bool attached;
+
+#define USB_DETACH_US 250000u     /* for the host to see the detach */
+#define USB_STOPPED_US 50000u     /* frames come every 1 ms */
+#define USB_SETUP_US 3000000u     /* from the host's first request until it has configured the device */
+#define USB_SETUP_RETRIES 5u
+#define USB_RECONNECT_US 2000000u /* at most this often */
+/* Detached by watch_controller() until then, 0: not */
+static uint64_t reconnect_at;
+
 /* Holds a complete maximum-length directory listing without polling from stdio. */
 static char output_buffer[2048];
 static unsigned output_head, output_tail;
@@ -49,9 +59,14 @@ static stdio_driver_t usb_stdio = {
 #endif
 };
 
-void usb_session_init(void) {
+static void usb_connect(void) {
     tusb_init();
+    tud_connect();
     attached = true;
+}
+
+void usb_session_init(void) {
+    usb_connect();
     stdio_set_driver_enabled(&usb_stdio, true);
 #if PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS
     absolute_time_t until = make_timeout_time_ms(PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS);
@@ -62,8 +77,61 @@ void usb_session_init(void) {
 #endif
 }
 
+/*
+ * A packet corrupted by a hub (seen while another device on it connected) can
+ * lock up the RP2040's USB controller: it receives nothing more, not even the
+ * host's bus reset, until it is reset itself. Then the frame number stops,
+ * right after a bit stuffing error or while the host uses the device. The
+ * same packet can also cost the host its setup of the device, which some
+ * hosts do not repeat. Both end in a reconnect.
+ */
+static void watch_controller(void) {
+    static uint32_t last_frame;
+    static uint64_t frame_at, setup_since, last_reconnect, last_call;
+    static unsigned setup_retries;
+
+    const uint64_t now = time_us_64();
+    const uint32_t frame = usb_hw->sof_rd & USB_SOF_RD_BITS;
+    /* The main loop was away (loading a card): start over */
+    const bool paused = now - last_call >= USB_STOPPED_US;
+    last_call = now;
+    if (!attached || paused || frame != last_frame) {
+        last_frame = frame;
+        frame_at = now;
+        usb_hw->sie_status = USB_SIE_STATUS_BIT_STUFF_ERROR_BITS; /* write 1 to clear */
+    }
+    /* tud_connected(): the host has begun */
+    if (!attached || paused || !tud_connected() || tud_mounted())
+        setup_since = now;
+    if (tud_mounted())
+        setup_retries = 0;
+
+    const bool stopped = now - frame_at >= USB_STOPPED_US
+        && ((tud_mounted() && !tud_suspended()) || (usb_hw->sie_status & USB_SIE_STATUS_BIT_STUFF_ERROR_BITS));
+    const bool setup_failed = now - setup_since >= USB_SETUP_US && setup_retries < USB_SETUP_RETRIES;
+    if (!(stopped || setup_failed) || now - last_reconnect < USB_RECONNECT_US)
+        return;
+
+    if (setup_failed)
+        ++setup_retries;
+    last_reconnect = now;
+    attached = false;
+    output_head = output_tail = 0;
+    tud_disconnect();
+    reconnect_at = now + USB_DETACH_US;
+}
+
 void usb_session_task(void) {
+    if (reconnect_at) {
+        /* No tud_task() meanwhile, see usb_session_disconnect() */
+        if (time_us_64() < reconnect_at)
+            return;
+        reconnect_at = 0;
+        tud_deinit(0);
+        usb_connect();
+    }
     tud_task();
+    watch_controller();
     if (!attached || !tud_cdc_connected()) {
         output_head = output_tail = 0;
         return;
@@ -90,12 +158,13 @@ void usb_session_drain(unsigned room) {
 }
 
 void usb_session_disconnect(void) {
-    if (!attached) return;
+    if (!attached && !reconnect_at) return;
     attached = false;
+    reconnect_at = 0;
     output_head = output_tail = 0;
     tud_disconnect();
     /* Let the host observe the detach before the descriptors change. */
-    sleep_ms(250);
+    sleep_ms(USB_DETACH_US / 1000u);
     /* Like sd2psXtd: the next profile starts from a fresh stack. Processing the
      * old endpoints' pending events here instead (CDC output still in flight)
      * made the RP2040 driver panic, which froze the device. */
@@ -106,9 +175,7 @@ void usb_session_set_profile(usb_profile_t next) {
     if (attached && profile == next) return;
     usb_session_disconnect();
     profile = next;
-    tusb_init();
-    tud_connect();
-    attached = true;
+    usb_connect();
 }
 
 usb_profile_t usb_session_profile(void) {
