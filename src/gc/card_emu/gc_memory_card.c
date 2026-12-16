@@ -268,12 +268,22 @@ static void __time_critical_func(drop_rx)(void) {
     pio_sm_clear_fifos(pio0, cmd_reader.sm);
 }
 
+/* Every transaction starts with a whole byte: the probe goes back to waiting
+ * for the select, the reader drops a partial byte. A console switched off
+ * within a byte leaves both in the middle of it. Not once selected again, the
+ * next transaction may be clocking already. */
+static void __time_critical_func(align_bytes)(void) {
+    if (!gpio_get(PIN_GC_SEL))
+        return;
+    pio_sm_exec(pio0, clock_probe.sm, pio_encode_jmp(clock_probe.offset));
+    pio_sm_exec(pio0, cmd_reader.sm, pio_encode_mov(pio_isr, pio_null));
+}
+
 /*
  * SEL rising edge, the end of a transaction. Restarts the writer; cmd_reader
  * keeps running: hosts select again right away (libogc2 sends Clear Status
  * 25-125 ns after the deselect of Read Status), and the reader only samples
- * while selected, so the next command arrives whole. clock_probe stays
- * byte-aligned on its own: EXI always clocks whole bytes.
+ * while selected, so the next command arrives whole.
  *
  * The RX FIFO keeps what the host clocked: the handler may still read the
  * last bytes of its command. Once it reads no more (rx_done), the rest is
@@ -286,6 +296,7 @@ static void __time_critical_func(card_deselected)(void) {
     if (rx_done)
         drop_rx();
     restart_writer();
+    align_bytes();
     reset = 1;
 }
 

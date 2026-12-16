@@ -101,7 +101,8 @@ static mock_timer_t mock_timer;
 #define pio_sm_is_tx_fifo_full(...) false
 #define pio_restart_sm_mask(...) ((void)0)
 #define pio_encode_jmp(...) 0
-#define pio_sm_exec(...) ((void)0)
+static unsigned pio_execs;
+#define pio_sm_exec(...) ((void)pio_execs++)
 #define pio_sm_set_pindirs_with_mask(...) ((void)0)
 #define pio_sm_set_set_pins(...) ((void)0)
 #define pio_add_program(...) 0

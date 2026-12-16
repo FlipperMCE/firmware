@@ -324,6 +324,16 @@ static void test_deselect(void) {
     assert(gc_receive(&cmd) == RECEIVE_RESET && cmd == 0);
     assert(!gc_mc_start_dma(EXI_WRITE));
 
+    /* The writer, the probe and the reader start over, only the writer if the
+     * host has selected again */
+    pio_execs = 0;
+    select_again();
+    deselect();
+    assert(pio_execs == 3);
+    select_again();
+    card_deselected();
+    assert(pio_execs == 4);
+
     /* Once the handler reads no more, the deselect drops the rest */
     select_again();
     rx_done = true;
