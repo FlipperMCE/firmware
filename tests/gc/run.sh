@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 # rp2040_mock.h supplies the SDK surface for the production sources included by the test.
 mkdir -p "$tmp/hardware/structs" "$tmp/pico"
 for header in hardware/dma.h hardware/pio.h hardware/sync.h hardware/gpio.h \
-    hardware/timer.h hardware/clocks.h hardware/structs/iobank0.h pico/multicore.h pico/platform.h \
+    hardware/timer.h hardware/clocks.h hardware/structs/iobank0.h hardware/watchdog.h pico/multicore.h pico/platform.h \
     pico/time.h pico/critical_section.h gc_mc_spi.pio.h qspi.pio.h pico.h \
     debug.h config.h settings.h bigmem.h sd.h gc_dirty.h gui.h input.h gc.h; do
     : > "$tmp/$header"

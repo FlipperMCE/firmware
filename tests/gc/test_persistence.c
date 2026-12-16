@@ -79,18 +79,10 @@ void psram_write_dma(uint32_t addr, void *buf, size_t size, void (*cb)(void)) {
     (void)addr; (void)buf; (void)size; (void)cb;
 }
 
-/* worker_running: the card is on the bus. mode_exit: another mode asked it
- * off. */
-static bool mode_exit;
-
-bool gc_memory_card_wanted(void) {
-    return worker_running && !mode_exit;
-}
-
-bool gc_memory_card_exit(void) {
+/* worker_running: the card is on the bus */
+void gc_memory_card_exit(void) {
     assert(worker_running);
     worker_running = false;
-    return true;
 }
 
 void gc_memory_card_enter(void) {
@@ -267,13 +259,13 @@ static void test_normal_switch(void) {
     assert(gc_cardman_get_idx() == 1 && gc_cardman_get_channel() == 1);
     assert(gc_cardman_set_idx(2, 4));
 
-    /* Not while the card leaves for another mode */
-    mode_exit = true;
+    /* Not before the console's access mode request is answered (gc.c) */
+    mmceman_cmd = MMCEMAN_CMDS_SET_ACCESS_MODE;
     now += 500001;
     gc_mmceman_task();
     assert(worker_running && flushes == 0 && closes == 0);
     assert_old_image();
-    mode_exit = false;
+    mmceman_cmd = 0;
 
     drained = false;
     try_switch();

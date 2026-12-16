@@ -9,6 +9,7 @@
 #include "hardware/timer.h"
 #include "hardware/clocks.h"
 #include "hardware/structs/iobank0.h"
+#include "hardware/watchdog.h"
 
 #include "mmceman/gc_mmceman.h"
 #include "mmceman/gc_mmceman_block_commands.h"
@@ -60,6 +61,8 @@ static uint8_t _;
  * host's MMCE driver waits for it to come back.
  */
 static volatile bool card_wanted, card_present;
+/* Core 0 waits no longer for the console, see gc_memory_card_exit() */
+static volatile bool exit_forced;
 /* From a command's first byte until its transaction has ended, see
  * gc_receiveFirst() */
 static bool transaction_open;
@@ -114,8 +117,9 @@ bool __time_critical_func(gc_mc_start_dma)(uint channel) {
 }
 
 bool __time_critical_func(gc_mc_wait_dma)(uint channel) {
-    /* The deselect stops the channel (card_deselected()) */
-    while (dma_channel_is_busy(channel))
+    /* The deselect stops the channel (card_deselected()), a forced exit only
+     * sets reset */
+    while (dma_channel_is_busy(channel) && !reset)
         tight_loop_contents();
     return dma_channel_hw_addr(channel)->transfer_count == 0;
 }
@@ -452,24 +456,31 @@ static void __time_critical_func(plug_card)(void) {
 
 static void __time_critical_func(unplug_card)(void) {
     psram_wait_for_dma(); /* Core 1 may be stopped once off the bus */
+    if (exit_forced) {
+        /* What the console left behind */
+        block_buffer = NULL;
+        block_dma_ready = false;
+        gc_mmceman_block_cancel();
+        reset_pio();
+        transaction_open = true;
+    }
     card_present = false;
     gpio_put(PIN_MC_CONNECTED, 0);
 }
 
 /*
  * Whether Core 1 leaves its loop for the card to follow card_wanted, between
- * commands. Off the bus with no erase/write busy, no MMCE command waiting for
- * Core 0 and no MMCE block transfer under way (its next command could not
- * reach the card), and with no command bytes waiting: a host that checks
- * presence after sending knows its command arrived. Back on once the card
- * has loaded.
+ * commands. Off the bus with no erase/write busy and no MMCE block transfer
+ * under way (its next command could not reach the card) unless the exit is
+ * forced, and with no command bytes waiting: a host that checks presence after
+ * sending knows its command arrived. Back on once the card has loaded.
  */
 static bool __time_critical_func(switch_requested)(void) {
     if (card_present == card_wanted)
         return false;
     if (!card_present)
         return gc_cardman_is_idle();
-    return !completion_scheduled && !mmceman_cmd && !block_buffer && gc_mmceman_block_idle()
+    return !completion_scheduled && (exit_forced || (!block_buffer && gc_mmceman_block_idle()))
         && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm);
 }
 
@@ -1044,39 +1055,61 @@ void gc_memory_card_main(void) {
 
 /* ------------------------------------------------------------------ Core 0 */
 
-/*
- * Takes the card off the bus at the next command boundary between MMCE
- * requests: for a card switch, or so that Core 1 can be stopped
- * (multicore_reset_core1(), gc_memory_card_unload()). True once it is off:
- * call again until then. Does not wait, as Core 1 may be waiting for Core 0
- * in an MMCE block read.
- */
-bool gc_memory_card_exit(void) {
-    if (card_wanted) {
-        if (mmceman_cmd || gc_mmceman_block_is_exclusive())
-            return false;
-        card_wanted = false;
-    }
-    if (card_present)
-        return false;
-    log(LOG_TRACE, "MEMCARD EXIT END!\n");
-    return true;
-}
+/* A console that clocks no MMCE sector for this long does not finish its
+ * request or transaction any more: it is off or was reset */
+#define EXIT_SILENT_US 500000u
+/* Nor is one waited for longer than this */
+#define EXIT_FORCE_US 3000000u
+/* Core 1 always answers by then */
+#define EXIT_TIMEOUT_US 6000000u
 
-/* Whether the card is to be on the bus: entered, and no exit asked for */
-bool gc_memory_card_wanted(void) {
-    return card_wanted;
+/*
+ * Takes the card off the bus: for a card switch, or so that Core 1 can be
+ * stopped (multicore_reset_core1(), gc_memory_card_unload()). Core 1 leaves
+ * at the next command boundary between MMCE requests. Until then Core 0
+ * serves what Core 1 may be waiting for. Once the console has gone silent,
+ * its transaction ends here as with a deselect, which every wait on Core 1
+ * ends with, and its MMCE request is dropped. Not in exclusive mode.
+ */
+void gc_memory_card_exit(void) {
+    const uint64_t start = time_us_64();
+    uint64_t served_at = start;
+
+    exit_forced = false;
+    card_wanted = false;
+    while (card_present) {
+        const uint64_t now = time_us_64();
+        if (now - start >= EXIT_TIMEOUT_US) {
+            log(LOG_ERROR, "MEMCARD EXIT TIMEOUT! This is an unrecoverable error! Rebooting...\n");
+            watchdog_reboot(0, 0, 0);
+            while (true)
+                tight_loop_contents();
+        }
+        if (now - served_at >= EXIT_SILENT_US || now - start >= EXIT_FORCE_US) {
+            exit_forced = true;
+            reset = 1;
+        }
+
+        /* Refused: Core 1 sends no INT */
+        if (mmceman_cmd == MMCEMAN_CMDS_SET_ACCESS_MODE)
+            gc_mmceman_ack();
+        if (gc_mmceman_block_task())
+            served_at = time_us_64();
+        gc_cardman_task();
+        if (gc_cardman_is_idle())
+            gc_mc_data_interface_task();
+    }
+    log(LOG_TRACE, "MEMCARD EXIT END!\n");
 }
 
 /* Back on the bus once the card has loaded: after
- * multicore_launch_core1(gc_memory_card_main), or after an exit. Also
- * withdraws an exit that is still waiting. */
+ * multicore_launch_core1(gc_memory_card_main), or after an exit */
 void gc_memory_card_enter(void) {
     card_wanted = true;
 }
 
 /*
- * After a successful gc_memory_card_exit() and multicore_reset_core1(): gives
+ * After gc_memory_card_exit() and multicore_reset_core1(): gives
  * back everything gc_memory_card_main() took (PIO0 programs and state
  * machines, DMA channels, the GPIO IRQ handler), so another mode can use
  * Core 1 and PIO0.

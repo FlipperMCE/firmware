@@ -43,7 +43,6 @@ char mmceman_gameid[251] = {0x00};
 char mmceman_game_name[MMCEMAN_GAME_NAME_SIZE] = {0x00};
 static uint64_t mmceman_switching_timeout = 0;
 static uint64_t card_unplugged_until; /* card switch: closed, opens then */
-static bool card_unplugging; /* card switch: waiting for the card to leave the bus */
 
 static bool select_game(const char *requested_id, uint16_t channel) {
     const char *game_id;
@@ -71,9 +70,9 @@ static bool select_game(const char *requested_id, uint16_t channel) {
 }
 
 bool gc_mmceman_storage_idle(void) {
-    return mmceman_cmd == 0 && !card_unplugging && !card_unplugged_until &&
+    return mmceman_cmd == 0 && !card_unplugged_until &&
            gc_cardman_is_idle() && !gc_cardman_needs_update() &&
-           !gc_mmceman_block_is_exclusive() && gc_mmceman_block_idle() &&
+           !gc_mmceman_block_is_exclusive() &&
            !gc_mc_data_interface_write_occured() && !gc_dirty_activity;
 }
 
@@ -151,10 +150,7 @@ void gc_mmceman_task(void) {
         gc_mmceman_ack();
     }
 
-    /* The card leaves the bus while the next one loads. Memory card mode keeps
-     * serving MMCE block requests until it has. Not while the card leaves for
-     * another mode (gc_memory_card_wanted()): the switch would plug it in
-     * again, or open a card after the mode has closed it. */
+    /* The card leaves the bus while the next one loads */
     if (card_unplugged_until) {
         if (time_us_64() >= card_unplugged_until) {
             card_unplugged_until = 0;
@@ -162,18 +158,15 @@ void gc_mmceman_task(void) {
             gc_open_card();
             gc_memory_card_enter();
         }
-    } else if (card_unplugging
-        || (gc_cardman_needs_update()
-            && gc_memory_card_wanted()
-            && !gc_mmceman_block_is_exclusive()
-            && gc_cardman_is_idle()
-            && (mmceman_switching_timeout < time_us_64())
-            && !input_is_any_down())) {
-        card_unplugging = !gc_memory_card_exit();
-        if (card_unplugging)
-            return;
-
+    } else if (gc_cardman_needs_update()
+        && mmceman_cmd == 0
+        && !gc_mmceman_block_is_exclusive()
+        && gc_cardman_is_idle()
+        && (mmceman_switching_timeout < time_us_64())
+        && !input_is_any_down()) {
         log(LOG_INFO, "%s Switching card now\n", __func__);
+
+        gc_memory_card_exit();
 
         if (!gc_cardman_close()) {
             log(LOG_ERROR, "%s: could not persist the current card\n", __func__);

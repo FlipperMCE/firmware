@@ -390,6 +390,8 @@ static void test_write_command(void) {
     assert(int_raises == 1 && (card_state & CARD_READY));
 }
 
+static void gc_mmceman_block_task_spin(void) { gc_mmceman_block_task(); }
+
 static void test_card_completion(void) {
     card_state = CARD_READY | CARD_UNLOCKED;
     interrupt_enable = 1;
@@ -430,8 +432,64 @@ static void core1_switch(void) {
         plug_card();
 }
 
-/* The exit takes the card off the bus: refused while MMCE work waits for
- * Core 0, taken at a command boundary, withdrawn by an enter */
+/* Core 1's turn while gc_memory_card_exit() waits: ms later, core1 runs */
+static void (*core1)(void);
+static unsigned core1_ms = 1, core1_turns;
+void gc_cardman_task(void) {
+    now += core1_ms * 1000u;
+    core1_turns++;
+    if (core1)
+        core1();
+}
+
+/* An exit, with step as Core 1's turns. Returns how long it took in ms. */
+static uint32_t exit_card(void (*step)(void)) {
+    const uint32_t start = now;
+    core1 = step;
+    core1_turns = 0;
+    gc_memory_card_exit();
+    core1 = NULL;
+    assert(!card_present && !card_wanted && !pins[PIN_MC_CONNECTED]);
+    return (now - start) / 1000u;
+}
+
+static void enter_card(void) {
+    gc_memory_card_enter();
+    core1_switch();
+    assert(card_present && pins[PIN_MC_CONNECTED]);
+    int_fifo = mce_interrupt_pending = false;
+}
+
+/* An erase/write completes first */
+static void complete_then_switch(void) {
+    core1_switch();
+    assert(card_present == completion_scheduled);
+    if (core1_turns == 3)
+        completion_scheduled = false;
+}
+
+/* Core 1 waits in Set Access Mode until Core 0 answers: refused */
+static void access_mode_then_switch(void) {
+    if (core1_turns == 1) {
+        gc_mmceman_post(MMCEMAN_CMDS_SET_ACCESS_MODE);
+        return;
+    }
+    assert(!mmceman_cmd && !gc_mmceman_block_is_exclusive());
+    core1_switch();
+}
+
+/* The console reads on: a sector per turn, Core 0 serves it meanwhile */
+static void read_then_switch(void) {
+    core1_switch();
+    if (!card_present)
+        return;
+    uint8_t *buffer;
+    assert(gc_mmceman_block_read_result(&buffer) && buffer);
+    gc_mmceman_block_next_read();
+}
+
+/* The exit takes the card off the bus at the next command boundary between
+ * MMCE requests. A console that does not go on with one cannot hold it. */
 static void test_exit(void) {
     card_present = card_wanted = pins[PIN_MC_CONNECTED] = true;
     cardman_idle = true;
@@ -439,35 +497,114 @@ static void test_exit(void) {
     block_buffer = NULL;
     rx_level = 0;
     on_spin = NULL;
+    core1_ms = 1;
 
-    gc_mmceman_block_set_exclusive(true);
-    assert(!gc_memory_card_exit() && card_wanted);
-    gc_mmceman_block_set_exclusive(false);
-    mmceman_cmd = 1;
-    assert(!gc_memory_card_exit() && card_wanted);
-    mmceman_cmd = 0;
-
-    /* An MMCE block read holds it until the next command boundary */
-    assert(gc_mmceman_block_request_read_sector(8, 1));
-    assert(!gc_memory_card_exit() && !card_wanted);
-    core1_switch();
-    assert(card_present && !gc_memory_card_exit());
-    gc_mmceman_block_cancel();
-    core1_switch();
-    assert(!card_present && !pins[PIN_MC_CONNECTED]);
-    assert(gc_memory_card_exit());
-
-    /* Entering again withdraws an exit that is still waiting */
-    gc_memory_card_enter();
-    core1_switch();
-    assert(card_present && pins[PIN_MC_CONNECTED]);
+    assert(exit_card(core1_switch) <= 2 && !exit_forced);
+    enter_card();
     completion_scheduled = true;
-    assert(!gc_memory_card_exit() && !card_wanted);
-    gc_memory_card_enter();
-    completion_scheduled = false;
-    core1_switch();
-    assert(card_wanted && card_present);
-    int_fifo = false;
+    assert(exit_card(complete_then_switch) <= 5 && !exit_forced);
+    enter_card();
+    assert(exit_card(access_mode_then_switch) <= 3 && !exit_forced);
+    enter_card();
+
+    /* An MMCE read of any length while the console fetches its sectors */
+    core1_ms = 100;
+    assert(gc_mmceman_block_request_read_sector(8, 12));
+    assert(exit_card(read_then_switch) > EXIT_SILENT_US / 1000u && !exit_forced && gc_mmceman_block_idle());
+    enter_card();
+    /* But not for ever */
+    assert(gc_mmceman_block_request_read_sector(8, 1000));
+    assert(exit_card(read_then_switch) >= EXIT_FORCE_US / 1000u && exit_forced);
+    assert(gc_mmceman_block_idle());
+    enter_card();
+
+    /* The console went off before it fetched the sector that waits for it */
+    core1_ms = 1;
+    assert(gc_mmceman_block_request_read_sector(8, 2));
+    on_spin = gc_mmceman_block_task_spin;
+    mc_block_read_ready();
+    on_spin = NULL;
+    assert(block_buffer && !gc_mmceman_block_idle());
+    const uint32_t ms = exit_card(core1_switch);
+    assert(ms >= EXIT_SILENT_US / 1000u && ms < EXIT_SILENT_US / 1000u + 5 && exit_forced);
+    assert(!block_buffer && gc_mmceman_block_idle() && transaction_open);
+    enter_card();
+
+    /* The next exit waits for the console again */
+    assert(exit_card(core1_switch) <= 2 && !exit_forced);
+    enter_card();
+    sector_reads = 0;
+}
+
+/* What gc_memory_card_exit() does once the console is silent */
+static void force_exit(void) {
+    exit_forced = true;
+    reset = 1;
+}
+
+static void check_forced_exit(void) {
+    uint8_t cmd;
+    assert(gc_receiveFirst(&cmd) == RECEIVE_EXIT);
+    unplug_card();
+    reset = 0;
+    rx_level = 0;
+    enter_card();
+    exit_forced = false;
+}
+
+/* The console went off in the middle of a transaction and left the card
+ * selected: no deselect comes. Every wait ends, and Core 1 answers the exit. */
+static void test_exit_in_transaction(void) {
+    uint8_t byte;
+
+    /* For the next byte of a command */
+    transaction_open = true;
+    select_again();
+    rx_level = 0;
+    card_wanted = false;
+    force_exit();
+    assert(gc_receive(&byte) == RECEIVE_RESET);
+    check_forced_exit();
+
+    /* For a payload */
+    transaction_open = true;
+    select_again();
+    card_wanted = false;
+    dma_channel_configure(DMA_WRITE_CHAN, &dma_write_config, &byte, &pio0->rxf[cmd_reader.sm], 1, false);
+    assert(gc_mc_start_dma(DMA_WRITE_CHAN));
+    on_spin = force_exit;
+    assert(!gc_mc_wait_dma(DMA_WRITE_CHAN));
+    pio_enabled = true;
+    check_forced_exit();
+    assert(!dma_channel_is_busy(DMA_WRITE_CHAN));
+
+    /* For the end of an MMCE sector */
+    assert(gc_mmceman_block_request_read_sector(8, 2));
+    on_spin = gc_mmceman_block_task_spin;
+    mc_block_read_ready();
+    transaction_open = true;
+    select_again();
+    card_wanted = false;
+    rx_level = 1;
+    on_spin = force_exit;
+    mc_block_read(false);
+    assert(block_buffer && channels[EXI_READ].hw.transfer_count != 0);
+    rx_level = 0;
+    check_forced_exit();
+    assert(!block_buffer && gc_mmceman_block_idle() && !dma_channel_is_busy(DMA_BLOCK_READ_CHAN));
+
+    /* For the deselect, with bytes nobody reads */
+    transaction_open = true;
+    select_again();
+    card_wanted = false;
+    rx_level = 2;
+    assert(!switch_requested());
+    force_exit();
+    check_forced_exit();
+
+    on_spin = NULL;
+    pins[PIN_GC_SEL] = true;
+    sector_reads = 0;
 }
 
 /* mc_main_loop() returns from waiting for a command when the card is to go
@@ -483,11 +620,11 @@ static void test_receive_exit(void) {
     transaction_open = true;
     reset = 1;
     rx_level = 0;
-    assert(!gc_memory_card_exit() && !card_wanted);
+    card_wanted = false;
     uint8_t cmd = 0;
     assert(gc_receiveFirst(&cmd) == RECEIVE_EXIT && !transaction_open && !reset);
     unplug_card();
-    assert(!card_present && !pins[PIN_MC_CONNECTED] && gc_memory_card_exit());
+    assert(!card_present && !pins[PIN_MC_CONNECTED]);
 
     /* The next command arrives without another deselect */
     rx_level = 1;
@@ -502,37 +639,25 @@ static void test_card_switch(void) {
     int_fifo = false;
     on_spin = NULL;
 
-    /* Not while Core 0 has an MMCE command pending */
-    mmceman_cmd = 1;
-    assert(!gc_memory_card_exit() && card_wanted && card_present);
-    mmceman_cmd = 0;
-
-    /* An erase/write in progress holds the card on the bus. Core 0 does not
-     * wait: Core 1 may be waiting for it in an MMCE block read. */
-    completion_scheduled = true;
-    assert(!gc_memory_card_exit() && !card_wanted);
-    core1_switch();
-    assert(card_present && pins[PIN_MC_CONNECTED]);
-    assert(!gc_memory_card_exit());
-    completion_scheduled = false;
-
-    /* Nor does an MMCE block read: its next command could not reach the
-     * card. A sector waiting for its fetch, or command bytes waiting, too. */
+    /* An MMCE block read holds the card on the bus: its next command could not
+     * reach the card. A sector waiting for its fetch, or command bytes waiting,
+     * too. */
+    card_wanted = false;
     assert(gc_mmceman_block_request_read_sector(8, 2));
     core1_switch();
-    assert(!gc_memory_card_exit() && card_present);
+    assert(card_present);
     gc_mmceman_block_cancel();
     uint8_t sector[512];
     block_buffer = sector;
     core1_switch();
-    assert(!gc_memory_card_exit() && card_present);
+    assert(card_present);
     block_buffer = NULL;
     rx_level = 1;
     core1_switch();
-    assert(!gc_memory_card_exit() && card_present);
+    assert(card_present);
     rx_level = 0;
     core1_switch();
-    assert(gc_memory_card_exit() && !card_present && !pins[PIN_MC_CONNECTED]);
+    assert(!card_present && !pins[PIN_MC_CONNECTED]);
 
     /* A select that started before presence dropped still gets MMCE */
     assert(gc_mmceman_block_request_read_sector(8, 2));
@@ -562,9 +687,7 @@ static void test_card_switch(void) {
     gc_mmceman_block_cancel();
 
     /* With MMCE idle, the INT tells the host the card is back */
-    assert(!gc_memory_card_exit());
-    core1_switch();
-    assert(gc_memory_card_exit() && !card_present);
+    exit_card(core1_switch);
     gc_memory_card_enter();
     core1_switch();
     assert(card_present && int_fifo);
@@ -572,9 +695,7 @@ static void test_card_switch(void) {
 
     /* A card with the flash ID of the last unlock comes back unlocked */
     unlock_kept = true;
-    assert(!gc_memory_card_exit());
-    core1_switch();
-    assert(gc_memory_card_exit());
+    exit_card(core1_switch);
     gc_memory_card_enter();
     core1_switch();
     assert(card_present && card_state == (CARD_READY | CARD_UNLOCKED));
@@ -585,7 +706,7 @@ static void test_card_switch(void) {
 static void test_block_reads(void) {
     fail_read_sector = 8;
     mce_interrupt_pending = false;
-    on_spin = gc_mmceman_block_task;
+    on_spin = gc_mmceman_block_task_spin;
     assert(gc_mmceman_block_request_read_sector(8, 1));
     mc_block_read_ready();
     assert(!block_buffer && !mce_interrupt_pending && gc_mmceman_block_idle());
@@ -625,7 +746,7 @@ static void test_block_writes(void) {
 
     gc_mmceman_block_set_exclusive(true);
     fail_write_sector = 71;
-    on_spin = gc_mmceman_block_task;
+    on_spin = gc_mmceman_block_task_spin;
     /* A new request replaces one the host gave up on, both ways */
     assert(gc_mmceman_block_request_write_sector(70, 3));
     assert(gc_mmceman_block_request_read_sector(8, 1) && !gc_mmceman_block_write_buffer());
@@ -694,6 +815,7 @@ int main(void) {
     test_write_command();
     test_card_completion();
     test_exit();
+    test_exit_in_transaction();
     test_receive_exit();
     test_card_switch();
     test_block_reads();

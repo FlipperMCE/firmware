@@ -155,6 +155,7 @@ static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled);
 #define sleep_ms(...) ((void)0)
 #define multicore_lockout_victim_init() ((void)0)
 #define multicore_reset_core1() ((void)0)
+#define watchdog_reboot(...) abort()
 #define multicore_launch_core1(...) ((void)0)
 #define gc_dirty_task() ((void)0)
 #define gc_dirty_init() ((void)0)

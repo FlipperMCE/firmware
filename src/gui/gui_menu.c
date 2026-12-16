@@ -7,6 +7,7 @@
 
 #include "gc_cardman.h"
 #include "mmceman/gc_mmceman.h"
+#include "mmceman/gc_mmceman_block_commands.h"
 #include "input.h"
 #include "oled.h"
 #include "sd.h"
@@ -287,7 +288,7 @@ static toggle_t tap_toggle = {settings_get_tap_switches_card, settings_set_tap_s
 
 static void evt_reset_splash(lv_event_t *event) {
     const char *status = "Busy";
-    if (gc_mmceman_storage_idle())
+    if (gc_mmceman_storage_idle() && gc_mmceman_block_idle())
         status = splash_reset_default() ? "Done" : "Failed";
     lv_label_set_text(reset_splash_lbl, status);
     ui_menu_go_back(menu);

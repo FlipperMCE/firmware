@@ -19,7 +19,8 @@ uint8_t *gc_mmceman_block_write_buffer(void);
 void gc_mmceman_block_cancel(void);
 
 /* Core 0 */
-void gc_mmceman_block_task(void);
+/* True if it read or wrote a sector for the console */
+bool gc_mmceman_block_task(void);
 void gc_mmceman_block_init(void);
 /* SD sectors read and written for the host, and failed SD accesses */
 void gc_mmceman_block_get_status(gc_mmceman_block_status_t *status);
