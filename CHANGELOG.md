@@ -43,6 +43,7 @@
 - Fixed Swiss hanging right after starting a game from MMCE: bytes the console clocked that FlipperMCE did not read (such as the rest of the game name) overran its command receiver, which then received Swiss's next request shifted by a few bits and dropped it.
 - Fixed FlipperMCE staying "Busy" after the GameCube was switched off or reset in the middle of an MMCE read: card, channel and mode changes were refused until the next MMCE request or a restart. They now stop the memory card also when the console no longer answers, and an MMCE read in progress no longer refuses them.
 - Fixed MMCE and the memory card not being found until FlipperMCE restarted, after the GameCube was switched off in the middle of a byte: all following replies were shifted by a few bits.
+- Fixed booting from MMCE failing once after the GameCube was switched off while a sector was ready to be read: the next boot got that sector instead of the device ID.
 - Fixed the USB connection hanging until FlipperMCE was replugged, when a USB hub corrupted a packet while another device on it connected: FlipperMCE now notices and reconnects within about two seconds.
 - Fixed release builds stopping at startup after a reset without power loss (e.g. after flashing), until the device was unplugged: the PSRAM was still in QPI mode.
 - Fixed games missing from the GameDB: their name is decoded from the loader and shown as transmitted.

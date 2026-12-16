@@ -71,14 +71,12 @@ static bool transaction_open;
  * The INT line (active low) is driven by the int_driver state machine, see
  * raise_interrupt(): a pulse once the card is deselected (INT_PULSE_US). The
  * console latches the edge (EXIINT). Raised by
- * - MMCE: a block result is ready (mce_interrupt_pending, which tells the
- *   next MMCE command that a sector waits),
+ * - MMCE: a block result is ready,
  * - memory card: an erase/write completes, while the host enabled it (0x81).
  *   Clear Status (0x89) only clears the status register's error bits.
  * Erase/write complete after a delay: the card reads busy until a timer
  * alarm completes them (completion_scheduled, see schedule_interrupt()).
  */
-static bool mce_interrupt_pending;
 static volatile bool completion_scheduled;
 static uint8_t completion_result;
 static uint completion_alarm;
@@ -426,9 +424,8 @@ static void __time_critical_func(schedule_interrupt)(uint8_t result, uint32_t de
 }
 
 /* MMCE: the result is ready. int_driver holds the pulse until the host has
- * deselected; the next MMCE command reads mce_interrupt_pending. */
+ * deselected. */
 static void __time_critical_func(notify_mce)(void) {
-    mce_interrupt_pending = true;
     raise_interrupt();
 }
 
@@ -712,43 +709,26 @@ static void __time_critical_func(mc_block_start_read)(void) {
         mc_block_read_ready();
 }
 
-/* IMM readers clock a ready sector right after 8B 21 00, sooner than the
- * command can be decoded. Queue it once the third byte started (byte boundary
- * IRQ 6 cleared after the second byte): the writer then sends it from the
- * next byte boundary on. Called after 0x8B, before the second byte is read,
- * for the first command after the ready INT only: the second byte decides
- * late, and Get Device ID answers from the third byte on. */
-static bool __time_critical_func(mc_block_queue)(void) {
-    /* Set up already unless memory card commands came in between */
-    if (!block_dma_ready)
-        mc_block_dma_setup();
-    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-           || ((pio0->irq & (1u << 6)) && pio_sm_get_rx_fifo_level(pio0, cmd_reader.sm) < 2)) {
-        if (reset)
-            return false;
-    }
-    block_dma_ready = false;
-    return start_exi_dma(1u << DMA_BLOCK_READ_CHAN);
-}
-
-/* Another MCE command came instead: drop the queued sector from the writer */
-static void __time_critical_func(mc_block_unqueue)(void) {
-    uint32_t irq_state = save_and_disable_interrupts();
-    restart_writer();
-    restore_interrupts(irq_state);
-}
-
-static void __time_critical_func(mc_block_read)(bool queued) {
+/* IMM readers clock the sector right after 8B 21 00, sooner than the third
+ * byte can be received and answered. The DMA starts once that byte has
+ * started (byte boundary IRQ 6 cleared): the writer then sends from the next
+ * boundary on. */
+static void __time_critical_func(mc_block_read)(void) {
     uint8_t _;
-    gc_receiveOrNextCmd(&_);
     if (!block_buffer)
         return;
 
-    if (!queued && !block_dma_ready)
+    /* Set up already unless memory card commands came in between */
+    if (!block_dma_ready)
         mc_block_dma_setup();
     block_dma_ready = false;
-    if (!queued && !gc_mc_start_dma(DMA_BLOCK_READ_CHAN))
+    while ((pio0->irq & (1u << 6)) && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
+        if (reset)
+            return;
+    }
+    if (!gc_mc_start_dma(DMA_BLOCK_READ_CHAN))
         return;
+    gc_receiveOrNextCmd(&_);
     park_reader();
     /* The host deselects once it has the sector. Cut short, the deselect
      * stopped the DMA: the sector is sent again. */
@@ -814,16 +794,15 @@ static void __time_critical_func(mc_block_set_accessmode)(void) {
         notify_mce();
 }
 
-static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
+static void __time_critical_func(mc_mce_cmd)(void) {
     uint8_t cmd;
     uint8_t mode;
-    /* After its ready INT a sector is fetched with 0x21 next, see mc_block_queue() */
-    bool queued = sector_ready && block_buffer;
-    if (queued && !mc_block_queue())
-        return;
     gc_receiveOrNextCmd(&cmd);
-    if (queued && cmd != MCE_CMD_BLOCK_READ)
-        mc_block_unqueue();
+    /* First: the sector has to be ready within the next byte */
+    if (cmd == MCE_CMD_BLOCK_READ) {
+        mc_block_read();
+        return;
+    }
     switch (cmd) {
         case MCE_GET_DEV_ID:
             mc_get_dev_id();
@@ -848,9 +827,6 @@ static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
         case MCE_CMD_BLOCK_START_READ:
             mc_block_start_read();
             break;
-        case MCE_CMD_BLOCK_READ:
-            mc_block_read(queued);
-            break;
         case MCE_CMD_BLOCK_START_WRITE:
             mc_block_start_write();
             break;
@@ -863,22 +839,12 @@ static void __time_critical_func(mc_mce_cmd)(bool sector_ready) {
     }
 }
 
-/* The ready sector is for the next MMCE command: memory card commands may
- * come in between */
-static bool __time_critical_func(take_sector_ready)(uint8_t cmd) {
-    if (cmd != GC_MCE_CMD_IDENTIFIER)
-        return false;
-    bool ready = mce_interrupt_pending;
-    mce_interrupt_pending = false;
-    return ready;
-}
-
 /*
  * Off the bus (card switch): only a select that started before presence
  * dropped gets here. Answers the device ID, reads not busy (the Swiss MMCE
  * patch waits for a busy card's INT), and MMCE goes on.
  */
-static void __time_critical_func(mc_no_card_cmd)(uint8_t cmd, bool sector_ready) {
+static void __time_critical_func(mc_no_card_cmd)(uint8_t cmd) {
     switch (cmd) {
         case GC_MC_PROBE_CMD:
             gc_mc_respond(0x00); // <-- MCP ID
@@ -889,7 +855,7 @@ static void __time_critical_func(mc_no_card_cmd)(uint8_t cmd, bool sector_ready)
             gc_mc_respond(0x00);
             break;
         case GC_MCE_CMD_IDENTIFIER:
-            mc_mce_cmd(sector_ready);
+            mc_mce_cmd();
             break;
         default:
             break;
@@ -931,7 +897,7 @@ static void __time_critical_func(mc_off_loop)(void) {
         if (res == RECEIVE_EXIT)
             return;
         if (res == RECEIVE_OK)
-            mc_no_card_cmd(cmd, take_sector_ready(cmd));
+            mc_no_card_cmd(cmd);
     }
 }
 
@@ -947,8 +913,6 @@ static void __time_critical_func(mc_main_loop)(void) {
             return;
         if (res != RECEIVE_OK)
             continue;
-
-        bool sector_ready = take_sector_ready(cmd);
 
         /* An unlock is a series of reads: any other memory card command
          * ends it. Not the ID probe or MMCE requests: the MMCE driver uses
@@ -987,7 +951,7 @@ static void __time_critical_func(mc_main_loop)(void) {
                 break;
             }
             case GC_MCE_CMD_IDENTIFIER:
-                mc_mce_cmd(sector_ready);
+                mc_mce_cmd();
                 break;
             case GC_MC_ERASE_SECTOR_CMD:
                 if (!completion_scheduled)
@@ -1008,7 +972,6 @@ static void __time_critical_func(mc_main_loop)(void) {
 
 static void __no_inline_not_in_flash_func(mc_main)(void) {
     card_present = false;
-    mce_interrupt_pending = false;
     completion_scheduled = false;
     block_buffer = NULL;
     block_dma_ready = false;

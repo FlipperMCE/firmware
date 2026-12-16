@@ -81,6 +81,7 @@ bool sd_write_sector_timeout(uint32_t sector, const uint8_t *buf, uint32_t timeo
     return sector != fail_write_sector;
 }
 
+bool gc_mmceman_set_gameid(const uint8_t *game_id) { (void)game_id; return true; }
 static bool gpio_get(uint pin) { return pins[pin]; }
 static uint32_t gpio_get_irq_event_mask(uint pin) { assert(pin == PIN_GC_SEL); return sel_irq; }
 static uint32_t time_us_32(void) { return now; }
@@ -467,7 +468,7 @@ static void enter_card(void) {
     gc_memory_card_enter();
     core1_switch();
     assert(card_present && pins[PIN_MC_CONNECTED]);
-    int_fifo = mce_interrupt_pending = false;
+    int_fifo = false;
 }
 
 /* An erase/write completes first */
@@ -597,7 +598,7 @@ static void test_exit_in_transaction(void) {
     card_wanted = false;
     rx_level = 1;
     on_spin = force_exit;
-    mc_block_read(false);
+    mc_block_read();
     assert(block_buffer && channels[EXI_READ].hw.transfer_count != 0);
     rx_level = 0;
     check_forced_exit();
@@ -677,9 +678,9 @@ static void test_card_switch(void) {
     rx_level = 1;
     pio0->rxf[cmd_reader.sm] = 1;
     on_spin = deselect;
-    mce_interrupt_pending = false;
+    int_fifo = false;
     mc_block_set_accessmode();
-    assert(mmceman_cmd == 0 && !mce_interrupt_pending && !gc_mmceman_block_idle());
+    assert(mmceman_cmd == 0 && !int_fifo && !gc_mmceman_block_idle());
 
     /* Back once requested and loaded, without an INT during the block read */
     core1_switch();
@@ -715,11 +716,11 @@ static void test_card_switch(void) {
 
 static void test_block_reads(void) {
     fail_read_sector = 8;
-    mce_interrupt_pending = false;
+    int_fifo = false;
     on_spin = gc_mmceman_block_task_spin;
     assert(gc_mmceman_block_request_read_sector(8, 1));
     mc_block_read_ready();
-    assert(!block_buffer && !mce_interrupt_pending && gc_mmceman_block_idle());
+    assert(!block_buffer && !int_fifo && gc_mmceman_block_idle());
     gc_mmceman_block_task();
     assert(sector_reads == 1);
 
@@ -730,15 +731,29 @@ static void test_block_reads(void) {
     assert(!gc_mmceman_block_idle());
     assert(gc_mmceman_block_next_read());
     mc_block_read_ready();
-    assert(!block_buffer && !mce_interrupt_pending && gc_mmceman_block_idle());
+    assert(!block_buffer && !int_fifo && gc_mmceman_block_idle());
     gc_mmceman_block_task();
     assert(sector_reads == 3);
+
+    /* A sector nobody fetched (console off) does not get into the device ID */
+    assert(gc_mmceman_block_request_read_sector(11, 1));
+    on_spin = gc_mmceman_block_task_spin;
+    mc_block_read_ready();
+    assert(block_buffer && int_fifo);
+    select_again();
+    rx_level = 1;
+    pio0->rxf[cmd_reader.sm] = MCE_GET_DEV_ID;
+    mc_mce_cmd();
+    assert(block_buffer && !dma_channel_is_busy(DMA_BLOCK_READ_CHAN));
+    block_buffer = NULL;
+    block_dma_ready = int_fifo = false;
+    gc_mmceman_block_cancel();
 
     cancel_read_in_flight = true;
     assert(gc_mmceman_block_request_read_sector(9, 2));
     gc_mmceman_block_task();
     assert(gc_mmceman_block_read_result(&block_buffer) && !block_buffer);
-    assert(gc_mmceman_block_idle() && sector_reads == 4);
+    assert(gc_mmceman_block_idle() && sector_reads == 5);
     cancel_read_in_flight = false;
 
     assert(gc_mmceman_block_request_read_sector(9, 1));
@@ -799,7 +814,7 @@ static void test_readonly_cancels_blocks(void) {
     int_fifo = false;
     on_spin = deselect_readonly;
     mc_block_set_accessmode();
-    assert(!gc_mmceman_block_is_exclusive() && mce_interrupt_pending && int_fifo && gc_mmceman_block_idle());
+    assert(!gc_mmceman_block_is_exclusive() && int_fifo && gc_mmceman_block_idle());
     assert(!gc_mmceman_block_write_buffer() && sector_writes == 2);
 }
 
