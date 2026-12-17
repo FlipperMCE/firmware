@@ -278,4 +278,3 @@ void splash_load_usb(void) {
 void splash_update_current(const char* card_folder, const char* card_base, int chan_idx) {
     splash_game_image_available = card_config_read_image(splash_img, card_folder, card_base, chan_idx);
 }
-

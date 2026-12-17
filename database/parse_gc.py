@@ -149,7 +149,7 @@ from zipfile import ZipFile
 
 def downloadDat(path):
     url = "http://redump.org/datfile/gc/serial"
-    http_response = urlopen(url)
+    http_response = urlopen(url, timeout=15)
     zipfile = ZipFile(BytesIO(http_response.read()))
     zipfile.extractall(path=path)
 

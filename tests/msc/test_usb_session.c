@@ -40,7 +40,61 @@ static uint32_t tud_cdc_write_char(char c) { (void)c; return 0; }
 static uint32_t tud_cdc_write_flush(void) { return 0; }
 bool serial_input_prompt_interrupt(void) { return false; }
 
+#define USBGECKO_FTDI 1
+static void (*deferred)(void *);
+static void *arg;
+static bool ready;
+static int read_itf = -1, flush_itf = -1, ftdi_ep = -1;
+static void usbd_defer_func(void (*fn)(void *), void *context, bool in_isr) {
+    assert(!in_isr && !deferred);
+    deferred = fn;
+    arg = context;
+}
+static bool usbd_edpt_ready(uint8_t port, uint8_t ep) {
+    assert(port == 0 && ep == (uintptr_t)arg);
+    return ready;
+}
+static uint32_t tud_cdc_n_read(uint8_t itf, void *buf, uint32_t len) {
+    assert(buf && len == 0);
+    read_itf = itf;
+    return 0;
+}
+static uint32_t tud_cdc_n_write_flush(uint8_t itf) { flush_itf = itf; return 0; }
+void usb_ftdi_restart_transfer(uint8_t ep) { ftdi_ep = ep; }
+
 #include "usb_session.c"
+
+static void clear_halt(uint8_t ep, bool idle, int rx, int tx, int ftdi) {
+    read_itf = flush_itf = ftdi_ep = -1;
+    ready = false;
+    mce_usb_halt_cleared(0, ep);
+    assert(deferred && read_itf == -1 && flush_itf == -1 && ftdi_ep == -1);
+    ready = idle;
+    deferred(arg);
+    deferred = NULL;
+    assert(read_itf == rx && flush_itf == tx && ftdi_ep == ftdi);
+}
+
+static void test_halt_recovery(void) {
+    clear_halt(0x02, true, 0, -1, -1);
+    clear_halt(0x82, true, -1, 0, -1);
+    clear_halt(0x02, false, -1, -1, -1);
+    mce_usb_halt_cleared(0, 0x05);
+    mce_usb_halt_cleared(0, 0x81);
+    profile = USB_PROFILE_STORAGE;
+    mce_usb_halt_cleared(0, 0x03);
+    mce_usb_halt_cleared(0, 0x83);
+    assert(!deferred);
+    profile = USB_PROFILE_GECKO;
+    clear_halt(0x05, true, 1, -1, -1);
+    clear_halt(0x85, true, -1, 1, -1);
+    profile = USB_PROFILE_GECKO_FTDI;
+    clear_halt(0x02, true, -1, -1, 0x02);
+    clear_halt(0x81, true, -1, -1, 0x81);
+    mce_usb_halt_cleared(0, 0x82);
+    assert(!deferred);
+    profile = USB_PROFILE_SERIAL;
+}
 
 /* The main loop for ms, with a frame each while the bus runs. The status bit
  * reads as written 1 to clear: the mock drops it when the code writes it. */
@@ -68,6 +122,7 @@ int main(void) {
     usb_regs.sie_status = 0;
     run(100, false); /* no host yet */
     host_configures();
+    test_halt_recovery();
     run(10000, true);
     assert(connects == 1 && !disconnects);
 

@@ -21,6 +21,8 @@
 
 #define USB_FTDI_CONFIG_PATH ".flippermce/USBGeckoFTDI.ini"
 
+void usb_ftdi_restart_transfer(uint8_t ep);
+
 /* Start-up, microSD mounted: read the file. True if the mode is usable. */
 bool usb_ftdi_load(void);
 bool usb_ftdi_available(void);

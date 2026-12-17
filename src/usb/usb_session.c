@@ -5,10 +5,51 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "tusb.h"
+#include "device/usbd_pvt.h"
+#if USBGECKO_FTDI
+#include "usb_ftdi.h"
+#endif
 #include "serial_input.h"
 
 static usb_profile_t profile;
 static bool attached;
+
+/* mce_common aborts an armed buffer before clearing its halt. TinyUSB
+ * clears the busy flag only after the callback returns. */
+static void restart_transfer(void *context) {
+    uint8_t ep = (uint8_t)(uintptr_t)context;
+    if (!attached || !tud_mounted() || !usbd_edpt_ready(0, ep))
+        return;
+#if USBGECKO_FTDI
+    if (profile == USB_PROFILE_GECKO_FTDI) {
+        usb_ftdi_restart_transfer(ep);
+        return;
+    }
+#endif
+    uint8_t instance = (ep & 0x7f) == 2 ? 0 : 1;
+    if (ep & 0x80) {
+        tud_cdc_n_write_flush(instance);
+    } else {
+        /* Re-arm OUT without consuming any buffered input. */
+        uint8_t unused;
+        tud_cdc_n_read(instance, &unused, 0);
+    }
+}
+
+void mce_usb_halt_cleared(uint8_t rhport, uint8_t ep) {
+    if (rhport != 0)
+        return;
+    /* CDC bulk pairs in usb_descriptors.c. MSC handles its own recovery. */
+    bool restart = ep == 0x02 || ep == 0x82;
+    if (profile == USB_PROFILE_GECKO)
+        restart |= ep == 0x05 || ep == 0x85;
+#if USBGECKO_FTDI
+    if (profile == USB_PROFILE_GECKO_FTDI)
+        restart = ep == 0x02 || ep == 0x81;
+#endif
+    if (restart)
+        usbd_defer_func(restart_transfer, (void *)(uintptr_t)ep, false);
+}
 
 #define USB_DETACH_US 250000u     /* for the host to see the detach */
 #define USB_STOPPED_US 50000u     /* frames come every 1 ms */

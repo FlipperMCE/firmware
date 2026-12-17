@@ -81,7 +81,13 @@ bool sd_write_sector_timeout(uint32_t sector, const uint8_t *buf, uint32_t timeo
     return sector != fail_write_sector;
 }
 
-bool gc_mmceman_set_gameid(const uint8_t *game_id) { (void)game_id; return true; }
+static unsigned ids, names;
+bool gc_mmceman_set_gameid(const uint8_t *game_id) { (void)game_id; ids++; return true; }
+bool gc_mmceman_set_gamename(const uint8_t *title) {
+    assert(strlen((const char *)title) == 64);
+    names++;
+    return true;
+}
 static bool gpio_get(uint pin) { return pins[pin]; }
 static uint32_t gpio_get_irq_event_mask(uint pin) { assert(pin == PIN_GC_SEL); return sel_irq; }
 static uint32_t time_us_32(void) { return now; }
@@ -846,6 +852,18 @@ int main(void) {
     test_block_reads();
     test_block_writes();
     test_readonly_cancels_blocks();
+    /* Deselect after nine ID bytes must not publish a partial ID. */
+    reset = 1;
+    pio0->rxf[cmd_reader.sm] = 'A';
+    rx_level = 9;
+    mc_set_game_id();
+    assert(!ids);
+    rx_level = 10;
+    mc_set_game_id();
+    assert(ids == 1);
+    rx_level = 64;
+    mc_set_game_name();
+    assert(names == 1 && !rx_level);
     puts("GameCube card, EXI DMA, and PSRAM regression tests passed");
     return 0;
 }

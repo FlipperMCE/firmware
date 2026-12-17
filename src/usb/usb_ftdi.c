@@ -153,6 +153,15 @@ static void arm_out(void) {
     st.out_busy = st.ep_out && usbd_edpt_xfer(0, st.ep_out, out_buf, PACKET);
 }
 
+void usb_ftdi_restart_transfer(uint8_t ep) {
+    /* The aborted transfer has no completion callback. Leave unread OUT
+     * data intact and let the next flush submit fresh IN data. */
+    if (ep == st.ep_out && st.out_busy)
+        arm_out();
+    else if (ep == st.ep_in)
+        st.in_busy = false;
+}
+
 static void start_in(uint16_t len) {
     st.in_busy = usbd_edpt_xfer(0, st.ep_in, in_buf, len);
 }

@@ -176,8 +176,9 @@ void card_config_get_card_folder(const char *id, char *folder, size_t size) {
 
 void game_db_update_game(const char *id) { (void)id; }
 void game_db_get_current_id(const char **id, const char **region) { *id = *region = NULL; }
-void game_db_get_current_name(char *name, size_t size) { assert(size > 0); name[0] = '\0'; }
-void game_db_set_game_name(const char *name) { (void)name; }
+static const char *current_title = "";
+void game_db_get_current_name(char *name, size_t size) { snprintf(name, size, "%s", current_title); }
+void game_db_set_game_name(const char *name) { current_title = name; }
 
 static void open_old_image(void) {
     gc_cardman_fd = 3;
@@ -311,6 +312,15 @@ static void test_exclusive_handoff(void) {
 }
 
 int main(void) {
+    assert(gc_mmceman_set_gameid((const uint8_t *)"NEWE010000"));
+    assert(gc_mmceman_set_gamename((const uint8_t *)"Loader title"));
+    assert(mmceman_cmd == MMCEMAN_CMDS_SET_GAMEID);
+    gc_mmceman_task();
+    assert(!mmceman_cmd && !strcmp(current_title, "Loader title"));
+    current_title = "Database title";
+    assert(gc_mmceman_set_gamename((const uint8_t *)"Another title"));
+    gc_mmceman_task();
+    assert(!strcmp(current_title, "Database title"));
     test_create_image_offsets();
     test_channel_switches();
     test_normal_switch();

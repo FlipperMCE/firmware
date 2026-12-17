@@ -35,7 +35,7 @@ Developer notes: [memory card unlock](doc/Unlock.md), [EXI interrupt timing](doc
 
 ## Build Options
 
-- `-DDEBUG_USB_UART=ON`: debug output over the USB serial port, and the `reset bl` / `reset dev` commands.
+- `-DDEBUG_USB_UART=ON`: debug output over the USB serial port. `reset bl` and `reset dev` work in every build.
 - `-DFLIPPERMCE_OLED_DMA=OFF`: send OLED frames with blocking transfers instead of DMA.
 - `-DFLIPPERMCE_USBGECKO_FTDI=ON`: USB Gecko Mode as an FTDI-style USB device, with the USB IDs from a file on the microSD (see [USB Gecko Mode](doc/features.md#usb-gecko-mode)). The firmware itself contains no such IDs.
 

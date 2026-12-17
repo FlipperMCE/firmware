@@ -18,8 +18,8 @@ ${CC:-cc} -std=c11 -O1 -g $sanitize -Wall -Wextra -Werror $inc \
 # usb_session.c with empty stand-ins for the SDK and TinyUSB headers
 tmp=$(mktemp -d)
 trap 'rm -rf "$bin" "$bin.main.o" "$tmp"' EXIT HUP INT TERM
-mkdir -p "$tmp/hardware/structs" "$tmp/pico/stdio"
-for header in hardware/structs/usb.h pico/stdio/driver.h pico/stdlib.h pico/multicore.h tusb.h; do
+mkdir -p "$tmp/device" "$tmp/hardware/structs" "$tmp/pico/stdio"
+for header in device/usbd_pvt.h hardware/structs/usb.h pico/stdio/driver.h pico/stdlib.h pico/multicore.h tusb.h; do
   : > "$tmp/$header"
 done
 ${CC:-cc} -std=gnu11 -O1 -g $sanitize -Wall -Wextra -Werror -Wno-unused-function \

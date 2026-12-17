@@ -14,6 +14,8 @@ env:
 
 jobs:
   build:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     # The CMake configure and build commands are platform agnostic and should work equally well on Windows or Mac.
     # You can convert this to a matrix build if you need cross-platform coverage.
     # See: https://docs.github.com/en/free-pro-team@latest/actions/learn-github-actions/managing-complex-workflows#using-a-build-matrix
@@ -51,6 +53,9 @@ jobs:
           echo "nightly"
         fi
 
+    - id: version
+      run: echo "version=$FLIPPERMCE_VERSION" >> "$GITHUB_OUTPUT"
+
     - name: add build essential
       run: sudo apt-get update && sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib clangd git python3-venv
 
@@ -81,7 +86,7 @@ jobs:
         repo_token: "${{ secrets.GITHUB_TOKEN }}"
         prerelease: true
         automatic_release_tag: "nightly-${{ github.run_number }}"
-        title: "${{ env.FLIPPERMCE_VERSION }}"
+        title: "${{ needs.build.outputs.version }}"
         files: |
           */*.uf2
 
@@ -91,6 +96,6 @@ jobs:
       with:
         repo_token: "${{ secrets.GITHUB_TOKEN }}"
         prerelease: "${{ contains(github.ref, '-rc') || contains(github.ref, '-beta')}}"
-        title: "${{ env.FLIPPERMCE_VERSION }}"
+        title: "${{ needs.build.outputs.version }}"
         files: |
           */*.uf2

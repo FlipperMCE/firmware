@@ -32,11 +32,17 @@ execute_process(
     COMMAND ${Python3_EXECUTABLE} ${PYTHON_SCRIPT} ${SYSTEM} ${OUTPUT_DIR}
     WORKING_DIRECTORY ${OUTPUT_DIR}
     OUTPUT_QUIET
+    RESULT_VARIABLE db_result
 )
+if(NOT db_result STREQUAL "0")
+    message(WARNING "Database refresh failed, using the bundled snapshot")
+    configure_file("${CMAKE_CURRENT_LIST_DIR}/${GAMEDB_${SYSTEM}_BIN}" "${OUTPUT_DIR}/${GAMEDB_${SYSTEM}_BIN}" COPYONLY)
+endif()
 execute_process(
     COMMAND ${CMAKE_OBJCOPY} --input-target=binary --output-target=elf32-littlearm --binary-architecture arm --rename-section .data=.rodata "${GAMEDB_${SYSTEM}_BIN}" "${GAMEDB_${SYSTEM}_OBJ}"
     WORKING_DIRECTORY ${OUTPUT_DIR}
     OUTPUT_QUIET
+    COMMAND_ERROR_IS_FATAL ANY
 )
 
 file(REMOVE_RECURSE "${OUTPUT_DIR}/${SYSTEM}")

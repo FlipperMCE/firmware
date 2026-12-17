@@ -146,7 +146,7 @@ static void __time_critical_func(reset_pio)(void) {
     pio_sm_exec(pio0, int_driver.sm, pio_encode_jmp(int_driver.offset));
     pio_sm_set_pins_with_mask(pio0, int_driver.sm, 1u << PIN_GC_INT, 1u << PIN_GC_INT);
     pio_sm_set_enabled(pio0, int_driver.sm, true);
-    
+
     pio_set_sm_mask_enabled(pio0, exi_sm_mask(), false);
     stop_exi_dma(DMA_WAIT_CHAN, true);
     stop_exi_dma(DMA_WRITE_CHAN, true);
@@ -618,6 +618,8 @@ static void __time_critical_func(mc_get_dev_id)(void) {
     gc_mc_respond(0x01); // out byte 6
 }
 
+static uint8_t name[65] = { 0x00 };
+
 /**
  * Command:  Set disc ID
  * Request:  0x8B 11 aa aa aa aa bb bb cc cc dd dd
@@ -628,23 +630,29 @@ static void __time_critical_func(mc_get_dev_id)(void) {
 static void __time_critical_func(mc_set_game_id)(void) {
     uint8_t id[10] = {};
     for (int i = 0; i < 10; i++) {
-        (void)gc_receive(&id[i]);
+        if (gc_receive(&id[i]) != RECEIVE_OK)
+            return;
     }
     gc_mmceman_set_gameid(id);
+    name[0] = 0;
     log(LOG_INFO, "Set Game ID: %.10s\n", id);
 }
 
-static uint8_t name[65] = { 0x00 };
 /* Takes all 64 bytes: libogc2 sends them all */
 static void __time_critical_func(mc_set_game_name)(void) {
     uint8_t byte;
     bool ended = false;
     for (int i = 0; i < 64; i++) {
-        gc_receiveOrNextCmd(&byte);
+        if (gc_receive(&byte) != RECEIVE_OK) {
+            if (!ended)
+                return;
+            break; /* Short, NUL-terminated name */
+        }
         ended |= byte == 0x00;
         name[i] = ended ? 0x00 : byte;
     }
     name[64] = 0x00;
+    gc_mmceman_set_gamename(name);
     log(LOG_INFO, "Set Game Name: %s\n", name);
 }
 

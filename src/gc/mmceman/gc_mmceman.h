@@ -11,7 +11,7 @@
 #define MMCEMAN_CMDS_SET_ACCESS_MODE 0xA
 
 /* Game name sent by the loader, with terminator */
-#define MMCEMAN_GAME_NAME_SIZE 64
+#define MMCEMAN_GAME_NAME_SIZE 65
 
 
 #define MMCEMAN_MODE_NUM 0x0

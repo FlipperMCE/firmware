@@ -139,6 +139,7 @@ void gc_mmceman_task(void) {
                 game_db_get_current_name(game_name, sizeof(game_name));
                 if (!game_name[0] && mmceman_game_name[0]) {
                     game_db_set_game_name(mmceman_game_name);
+                    gui_request_refresh();
                     log(LOG_INFO, "%s: set game name %s\n", __func__, mmceman_game_name);
                 }
                 break;
@@ -188,7 +189,7 @@ void gc_mmceman_set_cb(void (*cb)(void))
 bool __time_critical_func(gc_mmceman_set_gameid)(const uint8_t* const game_id) {
     char sanitized_game_id[5] = {0};
     bool ret = false;
-    log(LOG_INFO, "Original ID: %s\n", game_id);
+    log(LOG_INFO, "Original ID: %.10s\n", game_id);
     memcpy(sanitized_game_id, game_id, sizeof(sanitized_game_id) - 1);
     if (game_id[0] != 0x00) {
         log(LOG_INFO, "Game ID: %s\n", sanitized_game_id);
@@ -208,7 +209,9 @@ bool __time_critical_func(gc_mmceman_set_gamename)(const uint8_t* const game_nam
     if (game_name && game_name[0] != 0x00) {
         snprintf(mmceman_game_name, sizeof(mmceman_game_name), "%s", game_name);
         mmceman_switching_timeout = 0U;
-        gc_mmceman_post(MMCEMAN_CMDS_SET_GAMENAME);
+        /* A pending SET_GAMEID already falls through to the name lookup. */
+        if (!mmceman_cmd)
+            gc_mmceman_post(MMCEMAN_CMDS_SET_GAMENAME);
         ret = true;
     }
     return ret;
