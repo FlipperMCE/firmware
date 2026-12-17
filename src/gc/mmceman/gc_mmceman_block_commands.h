@@ -1,30 +1,40 @@
-#ifndef GC_MMCEMAN_BLOCK_COMMANDS_H
-#define GC_MMCEMAN_BLOCK_COMMANDS_H
+#pragma once
 
-#include <stdint.h>
 #include <stdbool.h>
-#include <stddef.h>
+#include <stdint.h>
 
-// Initialize block commands system
-// ------ Core 1------
-extern void gc_mmceman_block_request_read_sector(uint32_t sector, uint16_t count);
-extern bool gc_mmceman_block_data_ready(void);
-extern void gc_mmceman_block_swap_in_next(void);
-extern void gc_mmceman_block_read_data(uint8_t** buffer);
-extern void gc_mmceman_block_request_write_sector(uint32_t sector, uint16_t count);
-extern void gc_mmceman_block_write_data(void);
-extern uint8_t* gc_mmceman_get_write_block(void);
-extern bool gc_mmceman_block_get_sd_mode(void);
-extern void gc_mmceman_block_set_sd_mode(bool mode);
-extern bool gc_mmceman_block_read_idle(void);
-extern bool gc_mmceman_block_write_idle(void);
+typedef struct {
+    uint32_t blocks_read;
+    uint32_t blocks_written;
+    uint32_t errors;
+} gc_mmceman_block_status_t;
 
+/* Core 1 */
+bool gc_mmceman_block_request_read_sector(uint32_t sector, uint16_t count);
+bool gc_mmceman_block_read_result(uint8_t **buffer);
+bool gc_mmceman_block_next_read(void);
+bool gc_mmceman_block_request_write_sector(uint32_t sector, uint16_t count);
+bool gc_mmceman_block_write_data(void);
+uint8_t *gc_mmceman_block_write_buffer(void);
+void gc_mmceman_block_cancel(void);
 
+/* Core 0 */
+/* True if it read or wrote a sector for the console */
+bool gc_mmceman_block_task(void);
+void gc_mmceman_block_init(void);
+/* SD sectors read and written for the host, and failed SD accesses */
+void gc_mmceman_block_get_status(gc_mmceman_block_status_t *status);
+void gc_mmceman_block_reset_status(void);
 
-// ------ Core 0------
-extern void gc_mmceman_block_task(void);
-extern void gc_mmceman_block_init(void);
-extern bool gc_mmceman_block_idle(void);
-extern void gc_mmceman_block_finish_transfer(void);
+/* Both cores */
+bool gc_mmceman_block_idle(void);
 
-#endif // GC_MMCEMAN_BLOCK_COMMANDS_H
+/* MMCE exclusive mode: the console has the raw microSD, writes allowed.
+ * Set by Core 0 (gc.c) before it acknowledges the access mode request. */
+extern volatile bool gc_mmceman_block_exclusive;
+static inline bool gc_mmceman_block_is_exclusive(void) {
+    return gc_mmceman_block_exclusive;
+}
+static inline void gc_mmceman_block_set_exclusive(bool exclusive) {
+    gc_mmceman_block_exclusive = exclusive;
+}

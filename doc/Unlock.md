@@ -30,11 +30,11 @@ During initialization, there are multiple messages exchanged between the card an
     }
     ```
 
-2. **0x89 - ??:** Do nothing
+2. **0x89 - Clear Status:** Clears the completion and error bits of the card state (`0x06`, `0x08`, `0x10`). No need to respond.
 
-3. **0x83 - Get card state**: Read current card state. The state has several bits that can be set. Most relevant for unlock is Bit 3 / 0x40. Before Unlock, the card replies 0x81 or 0x01. After Unlock it is supposed to reply 0x41. This is the third byte in the transfer.
+3. **0x83 - Get card state**: Read current card state. The state has several bits that can be set. Most relevant for unlock is bit 6 / 0x40. Before Unlock, the card replies 0x81 or 0x01. After Unlock it is supposed to reply 0x41. This is the third byte in the transfer.
 
-4. **0x81 - Clear Card State:** The card state is cleared to have a clean initialization. No need to respond.
+4. **0x81 - Interrupt Enable:** `81 01` enables the card's interrupt for program and erase completion, `81 00` disables it. No need to respond.
 
 After these initial commands, the unlock process is started.
 
@@ -198,3 +198,18 @@ Since its enough for us to simulate the card, we can basically go with every cha
 Since we are blindly accepting every device that wants to talk to us, we just return 0xFFs to the next two messages.
 
 **After message 4 we need to make sure to set the unlocked flag, since otherwise the cube may not be able to read our output.**
+
+## In FlipperMCE
+
+- Message 1 is recognised by its address, so an unlock the cube starts over always starts over on the card too. The reads that follow are messages 2 to 4. Any other memory card command ends the unlock; the ID probe and MMCE requests do not.
+- The flash id for message 2 is worked out during message 1: the reply has to be ready within the latency filler (64 µs at 16 MHz).
+- A locked card serves ordinary data reads as well. A cube that loses a status read sees `0xFF`, takes the card for unlocked and reads data right away.
+- The card stays unlocked until it is plugged in again: after a card switch, a reload or a mode change.
+
+### Staying unlocked across card switches
+
+A mount that finds the card unlocked skips the unlock and takes the flash id from SRAM instead (see *Real unlock*). That only works if the card's header was written for that flash id. FlipperMCE therefore compares the flash id of each card it plugs in with the one before: if it is the same and that card was unlocked, the card comes back unlocked. Any other card comes back locked and the cube unlocks it.
+
+All cards FlipperMCE creates have a zero serial and format time, so they share one flash id. A card formatted on the console gets its serial from the SRAM flash id, which gives the same flash id again. Once one of these cards has been unlocked while FlipperMCE is powered, switching to another one needs no unlock. Some games cannot unlock while they load from MMCE: their card library waits for the DSP, which only starts once the game data is read (The Legend of Zelda: Four Swords Adventures).
+
+Cards copied from an original memory card keep that card's flash id and are unlocked on their own.

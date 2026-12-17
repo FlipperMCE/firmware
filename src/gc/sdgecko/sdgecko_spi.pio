@@ -1,0 +1,158 @@
+; SDGecko Mode: SPI mode 0 slave on the GameCube EXI pins.
+;
+; Pins are injected by CMake (see misc/variants.cmake).
+.define PUBLIC PIN_GC_INT ${PIN_GC_INT}
+.define PUBLIC PIN_GC_SEL ${PIN_GC_SEL}
+.define PUBLIC PIN_GC_CLK ${PIN_GC_CLK}
+.define PUBLIC PIN_GC_DI ${PIN_GC_DI}
+.define PUBLIC PIN_GC_DO ${PIN_GC_DO}
+
+; MOSI reader: samples on each rising clock edge at which CS is asserted,
+; autopush per byte. CS is checked after the edge, so clocks that follow a
+; deselect (CS-less reads, other EXI devices) are never taken as data.
+.program sdg_reader
+.wrap_target
+next_edge:
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    jmp pin next_edge           ; jmp pin = CS: high means not for us
+    in pins, 1
+.wrap
+
+; Chip-select watch: parks at "idle" from a CS rising edge until the next
+; clock. Core 1 reads its PC in the CS IRQ to know whether the host has
+; already clocked again (CS-less, EXI_SelectSD) since the deselect.
+.program sdg_cswatch
+.wrap_target
+    wait 0 gpio PIN_GC_SEL
+    wait 1 gpio PIN_GC_SEL
+public idle:
+    wait 1 gpio PIN_GC_CLK
+.wrap
+
+; MISO writer, on its own PIO block. Like a real SD card in SPI mode it
+; shifts out on every clock, whether chip select is asserted or not: in slot B
+; and SP2 libogc2 and Swiss (sd-v2) read responses, tokens and data with CS
+; high (EXI_SelectSD) so that they can use EXI DMA.
+;
+; Byte loop: MSB first. Every bit, including the next byte's bit 7, is driven
+; by the instruction right after its rising edge: at 27 MHz the host samples
+; the following rising edge only ~9 PIO cycles later, and one extra
+; instruction before bit 7 (pull after the 8th edge) already corrupted it now
+; and then on real hardware. The next byte is therefore pulled while the clock
+; is low after bit 0 (one byte look-ahead).
+; X holds the fill byte: with an empty TX FIFO "pull noblock" loads X, so the
+; bus idles at 0xFF (X = ~0) or reads busy (X = 0) without CPU involvement.
+; Between bytes the machine stalls at "boundary", which lets Core 1 detect a
+; lost alignment. The same instruction also waits for edges 2..7, so a host
+; that stops the clock mid-byte while CLK is low is not detected (EXI always
+; clocks whole bytes).
+;
+; Write receiver (CMD24/CMD25), entered by Core 1 with exec'd instructions:
+;  wrx_r1:    OSR = R1 with its bit 7 already on the pin, Y = 6, X = bits to
+;             count minus 1, (multi << 31 | data response << 23) waiting in
+;             the TX FIFO. Shifts out R1, raises DO, sets Y = multi.
+;  wrx:       DO high; waits for the first 0 bit on MOSI while selected (start
+;             token). For CMD25 that is the token's bit 1 and its bit 0 tells
+;             0xFC (data follows) from 0xFD (stop). A command sent instead of a
+;             token (libogc2: CMD12 after a write error) also lands on "stop",
+;             two bits into its first byte, so "stop" parks until the deselect
+;             and resumes the byte loop there, aligned again. X still holds
+;             the bit count meanwhile: its top byte is 0, i.e. busy.
+;             Then counts X+1 further bits (payload and CRC16) and drives the
+;             data response from OSR right after the last CRC bit. X = 0
+;             afterwards, so the card reads busy until Core 1 restores X.
+; Byte alignment is never needed in the search: hosts send only 0xFF before
+; the token, and the token's first 0 bit has a fixed distance to the CRC end.
+; The receiver therefore also re-aligns the byte loop.
+.program sdg_writer
+public wrx_r1:
+r1_bits:
+    wait 1 gpio PIN_GC_CLK
+    out pins, 1
+    wait 0 gpio PIN_GC_CLK
+    jmp y-- r1_bits
+    wait 1 gpio PIN_GC_CLK      ; host sampled R1 bit 0
+    pull block                  ; multi flag and data response
+    mov pins, ~null             ; DO high until the token
+    out y, 1                    ; Y = 1 for CMD25
+public wrx:
+    wait 0 gpio PIN_GC_SEL
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    jmp pin wrx                 ; MOSI high: still filler
+public wrx_bit0:
+    jmp !y wrx_count            ; 0xFE: the 0 was the token's last bit
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    jmp pin stop                ; 0xFD: stop transmission
+public wrx_count:
+    wait 0 gpio PIN_GC_CLK
+    wait 1 gpio PIN_GC_CLK
+    jmp x-- wrx_count
+    out pins, 1                 ; data response bit 7, after the last CRC bit
+    mov x, null                 ; busy fill
+    jmp byte_start
+public stop:
+    wait 1 gpio PIN_GC_SEL      ; resume on the deselect, a byte boundary
+.wrap_target
+public byte_start:
+    set y, 6
+    wait 0 gpio PIN_GC_CLK
+public boundary:
+bit_edge:
+    wait 1 gpio PIN_GC_CLK      ; 1st..7th rising edge (1st: host sampled bit 7)
+    out pins, 1                 ; bits 6..0
+    wait 0 gpio PIN_GC_CLK
+    jmp y-- bit_edge
+    pull noblock                ; bit 0 is out: next byte, or the fill from X
+    wait 1 gpio PIN_GC_CLK      ; 8th rising edge
+    out pins, 1                 ; next byte's bit 7
+.wrap
+
+% c-sdk {
+
+static inline void sdg_reader_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = sdg_reader_program_get_default_config(offset);
+
+    sm_config_set_in_pins(&c, PIN_GC_DI);
+    sm_config_set_jmp_pin(&c, PIN_GC_SEL);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_DI, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_SEL, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_CLK, 1, false);
+
+    /* shift ISR left, autopush every 8 bits: byte ends up in bits 7..0 */
+    sm_config_set_in_shift(&c, false, true, 8);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+
+    pio_sm_init(pio, sm, offset, &c);
+}
+
+static inline void sdg_cswatch_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = sdg_cswatch_program_get_default_config(offset);
+    pio_sm_init(pio, sm, offset, &c);
+}
+
+static inline void sdg_writer_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = sdg_writer_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, PIN_GC_DO, 1);
+    sm_config_set_jmp_pin(&c, PIN_GC_DI);
+
+    pio_sm_set_pins_with_mask(pio, sm, 1u << PIN_GC_DO, 1u << PIN_GC_DO);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_GC_DO, 1, true);
+    pio_gpio_init(pio, PIN_GC_DO);
+
+    /* shift OSR left (MSB first), no autopull: bytes are written as b << 24 */
+    sm_config_set_out_shift(&c, false, false, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_sm_init(pio, sm, offset + sdg_writer_offset_byte_start, &c);
+
+    /* X = 0xFFFFFFFF (idle fill), preload a fill byte and drive its bit 7 */
+    pio_sm_exec(pio, sm, pio_encode_mov_not(pio_x, pio_null));
+    pio_sm_exec(pio, sm, pio_encode_pull(false, false));
+    pio_sm_exec(pio, sm, pio_encode_out(pio_pins, 1));
+}
+
+%}

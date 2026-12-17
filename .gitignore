@@ -5,3 +5,4 @@ keys.c
 gamedbps*.dat
 src/version/version.c
 *.uf2
+.devcontainer/devcontainer-lock.json
