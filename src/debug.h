@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stddef.h>
-#include <pico.h>
+#include <pico/platform.h>
 
 #define LOG_LEVEL_MC_DATA    2
 #define LOG_LEVEL_MMCEMAN    2

@@ -9,14 +9,16 @@
 #include "card_emu/gc_mc_data_interface.h"
 
 #include "debug.h"
-#include "game_db.h"
+#include "game_db/game_db.h"
 #include "hardware/timer.h"
 
+#include "pico/platform.h"
 #include "gc_dirty.h"
-#include "psram.h"
+#include "psram/psram.h"
 
 #include "sd.h"
 #include "settings.h"
+#include "util.h"
 #include "card_config.h"
 
 #if LOG_LEVEL_GC_CM == 0
@@ -40,8 +42,7 @@ static int32_t segment_count = -1;
 uint8_t gc_available_segments[SEGMENT_COUNT_4MB / 8];  // bitmap
 
 static uint8_t flushbuf[SEGMENT_SIZE];
-static int gc_cardman_fd = -1;
-static char open_path[CARD_HOME_LENGTH + 2 * MAX_FOLDER_NAME_LENGTH + sizeof("-65535.raw")];
+int gc_cardman_fd = -1;
 
 static int32_t current_read_segment = 0, priority_segment = -1;
 
@@ -63,7 +64,7 @@ static uint32_t cardprog_pos;
 
 static gc_cardman_state_t cardman_state;
 
-static volatile enum { CARDMAN_CREATE, CARDMAN_OPEN, CARDMAN_IDLE } cardman_operation;
+static enum { CARDMAN_CREATE, CARDMAN_OPEN, CARDMAN_IDLE, CARDMAN_SD } cardman_operation;
 
 static void update_encoding(void) {
     switch (cardman_state) {
@@ -122,9 +123,6 @@ static void set_default_card() {
     }
     if (folder_name[0] == 0x00)
         snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
-    uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
-    if (card_chan > max_chan)
-        card_chan = max_chan;
 }
 
 static bool try_set_game_id_card() {
@@ -149,7 +147,7 @@ static bool try_set_game_id_card() {
     card_config_get_card_folder(full_id, folder_name, sizeof(folder_name));
     if (folder_name[0] == 0x00) {
         memset(folder_name, 0x00, sizeof(folder_name));
-        strlcpy(folder_name, full_id, sizeof(folder_name));
+        strlcpy(folder_name, full_id, sizeof(full_id));
     }
 
     return true;
@@ -201,15 +199,7 @@ static bool try_set_prev_named_card() {
     return ret;
 }
 
-/* A close that failed halfway leaves the card selected without a file: the
- * next write, or a retried close, opens it again instead of losing data. */
-static void reopen_image(void) {
-    if (gc_cardman_fd < 0 && open_path[0])
-        gc_cardman_fd = sd_open(open_path, O_RDWR);
-}
-
 int gc_cardman_write_segment(int segment, void *buf512) {
-    reopen_image();
     if (gc_cardman_fd < 0)
         return -1;
 
@@ -391,274 +381,228 @@ static int next_segment_to_load() {
     return -1;
 }
 
-/* CARDMAN_OPEN: reads the image into PSRAM for MAX_SLICE_LENGTH, the
- * segments Core 1 waits for first */
-static void load_slice(void) {
-    uint64_t slice_start = time_us_64();
-
-    log(LOG_TRACE, "%s:%u\n", __func__, __LINE__);
-    while ((time_us_64() - slice_start < MAX_SLICE_LENGTH)) {
-        log(LOG_TRACE, "Slice!\n");
-
-        gc_dirty_lock();
-        int32_t segment_idx = next_segment_to_load();
-        if (segment_idx == -1) {
-            gc_dirty_unlock();
-            cardman_operation = CARDMAN_IDLE;
-
-            log(LOG_INFO, "took = %.2f s; SD read speed = %.2f kB/s\n", (double)(time_us_64() - cardprog_start) / 1e6,
-                1000000.0 * card_size / (double)(time_us_64() - cardprog_start) / 1024);
-            if (cardman_cb)
-                cardman_cb(100, true);
-            break;
-        }
-
-        uint32_t pos = (uint32_t)segment_idx * SEGMENT_SIZE;
-        if (sd_seek(gc_cardman_fd, (int32_t)pos, 0) != 0)
-            fatal("cannot read memcard\nseek");
-
-        if (sd_read(gc_cardman_fd, flushbuf, SEGMENT_SIZE) != SEGMENT_SIZE)
-            fatal("cannot read memcard\nread %u", pos);
-
-        log(LOG_TRACE, "Writing pos %u\n", pos);
-        psram_write_dma(pos, flushbuf, SEGMENT_SIZE, NULL);
-
-        if (segment_idx == 0) {
-            card_enc = flushbuf[37];
-        }
-
-        psram_wait_for_dma();
-
-        gc_cardman_mark_segment_available((uint32_t)segment_idx);
-        gc_dirty_unlock();
-
-        cardprog_pos = (uint32_t)cardman_segments_done * SEGMENT_SIZE;
-
-        if (cardman_cb)
-            cardman_cb((int)(100 * (uint64_t)cardprog_pos / (uint64_t)card_size), false);
-
-        cardman_segments_done++;
-    }
-    log(LOG_TRACE, "%s:%u\n", __func__, __LINE__);
-}
-
-/* CARDMAN_CREATE: writes the new image from PSRAM to the microSD for
- * MAX_SLICE_LENGTH */
-static void write_slice(void) {
-    uint64_t slice_start = time_us_64();
-    while ((time_us_64() - slice_start < MAX_SLICE_LENGTH)) {
-        cardprog_pos = (uint32_t)cardman_segments_done * SEGMENT_SIZE;
-        if (cardprog_pos >= card_size) {
-            sd_flush(gc_cardman_fd);
-            log(LOG_INFO, "OK!\n");
-
-            cardman_operation = CARDMAN_IDLE;
-
-            log(LOG_INFO, "took = %.2f s; SD write speed = %.2f kB/s\n", (double)(time_us_64() - cardprog_start) / 1e6,
-                1000000.0 * card_size / (double)(time_us_64() - cardprog_start) / 1024);
-            if (cardman_cb)
-                cardman_cb(100, true);
-
-            break;
-        }
-
-        if (sd_seek(gc_cardman_fd, (int32_t)cardprog_pos, SEEK_SET) != 0)
-            fatal("cannot init memcard\nseek");
-
-        psram_wait_for_dma();
-        gc_dirty_lock();
-
-        // read back from PSRAM to make sure to retain already rewritten segments, if any
-        psram_read_dma(cardprog_pos, flushbuf, SEGMENT_SIZE, NULL);
-        psram_wait_for_dma();
-
-        if (sd_write(gc_cardman_fd, flushbuf, SEGMENT_SIZE) != SEGMENT_SIZE)
-            fatal("cannot init memcard");
-
-        gc_dirty_unlock();
-
-
-        if (cardman_cb)
-            cardman_cb((int)(100U * (uint64_t)cardprog_pos / (uint64_t)card_size), false);
-
-        cardman_segments_done++;
-    }
-    sd_flush(gc_cardman_fd);
-}
-
 static void gc_cardman_continue(void) {
     if (cardman_operation == CARDMAN_OPEN) {
-        load_slice();
+        uint64_t slice_start = time_us_64();
+
+        log(LOG_TRACE, "%s:%u\n", __func__, __LINE__);
+        while ((time_us_64() - slice_start < MAX_SLICE_LENGTH)) {
+            log(LOG_TRACE, "Slice!\n");
+
+            gc_dirty_lock();
+            int32_t segment_idx = next_segment_to_load();
+            if (segment_idx == -1) {
+                gc_dirty_unlock();
+                cardman_operation = CARDMAN_IDLE;
+                uint64_t end = time_us_64();
+
+                log(LOG_INFO, "took = %.2f s; SD read speed = %.2f kB/s\n", (double)(end - cardprog_start) / 1e6,
+                    1000000.0 * card_size / (double)(end - cardprog_start) / 1024);
+                if (cardman_cb)
+                    cardman_cb(100, true);
+                break;
+            }
+
+            uint32_t pos = (uint32_t)segment_idx * SEGMENT_SIZE;
+            if (sd_seek(gc_cardman_fd, (int32_t)pos, 0) != 0)
+                fatal("cannot read memcard\nseek");
+
+            if (sd_read(gc_cardman_fd, flushbuf, SEGMENT_SIZE) != SEGMENT_SIZE)
+                fatal("cannot read memcard\nread %u", pos);
+
+            log(LOG_TRACE, "Writing pos %u\n", pos);
+            psram_write_dma(pos, flushbuf, SEGMENT_SIZE, NULL);
+
+            if (segment_idx == 0) {
+                card_enc = flushbuf[37];
+            }
+
+            psram_wait_for_dma();
+
+            gc_cardman_mark_segment_available((uint32_t)segment_idx);
+            gc_dirty_unlock();
+
+            cardprog_pos = (uint32_t)cardman_segments_done * SEGMENT_SIZE;
+
+            if (cardman_cb)
+                cardman_cb((int)(100 * (uint64_t)cardprog_pos / (uint64_t)card_size), false);
+
+            cardman_segments_done++;
+        }
+        log(LOG_TRACE, "%s:%u\n", __func__, __LINE__);
+
     } else if (cardman_operation == CARDMAN_CREATE) {
-        write_slice();
+        uint64_t slice_start = time_us_64();
+        while ((time_us_64() - slice_start < MAX_SLICE_LENGTH)) {
+            cardprog_pos = (uint32_t)cardman_segments_done * SEGMENT_SIZE;
+            sd_seek(gc_cardman_fd, (int32_t)(cardprog_pos * SEGMENT_SIZE), SEEK_SET);
+            if (cardprog_pos >= card_size) {
+                sd_flush(gc_cardman_fd);
+                log(LOG_INFO, "OK!\n");
+
+                cardman_operation = CARDMAN_IDLE;
+                uint64_t end = time_us_64();
+
+                log(LOG_INFO, "took = %.2f s; SD write speed = %.2f kB/s\n", (double)(end - cardprog_start) / 1e6,
+                    1000000.0 * card_size / (double)(end - cardprog_start) / 1024);
+                if (cardman_cb)
+                    cardman_cb(100, true);
+
+                break;
+            }
+
+                psram_wait_for_dma();
+                gc_dirty_lock();
+
+                // read back from PSRAM to make sure to retain already rewritten segments, if any
+                psram_read_dma(cardprog_pos, flushbuf, SEGMENT_SIZE, NULL);
+                psram_wait_for_dma();
+
+                if (sd_write(gc_cardman_fd, flushbuf, SEGMENT_SIZE) != SEGMENT_SIZE)
+                    fatal("cannot init memcard");
+
+                gc_dirty_unlock();
+
+
+            if (cardman_cb)
+                cardman_cb((int)(100U * (uint64_t)cardprog_pos / (uint64_t)card_size), cardman_operation == CARDMAN_IDLE);
+
+            cardman_segments_done++;
+        }
+        sd_flush(gc_cardman_fd);
+
     } else if (cardman_cb) {
-        /* Registered with nothing to load (the card is in PSRAM already):
-         * done at once, which also unregisters it (gui.c) */
         cardman_cb(100, true);
     }
 }
 
-/* The image path of the selected card and channel */
-static void resolve_card_path(void) {
-    /* MaxChannels may have been lowered on the microSD since the channel was chosen */
-    uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
-    if (card_chan > max_chan)
-        card_chan = max_chan;
-
-    snprintf(open_path, sizeof(open_path), "%s/%s/%s-%d.raw", cardhome, folder_name, folder_name, card_chan);
-}
-
-/* A new image: an empty card in PSRAM right away (about 0.6 s), written to
- * the microSD by gc_cardman_continue() */
-static void create_card(void) {
-    card_size = card_config_get_gc_cardsize(folder_name, folder_name) * 1024 * 1024 / 8;
-    if (card_size == 0U)
-        card_size = settings_get_gc_cardsize() * 1024 * 1024 / 8;
-
-    gc_cardman_fd = sd_open(open_path, O_RDWR | O_CREAT | O_TRUNC);
-    if (gc_cardman_fd < 0)
-        fatal("cannot open for creating new card (%s), size %d", open_path, card_size);
-    log(LOG_INFO, "create new image at %s... ", open_path);
-
-    cardman_operation = CARDMAN_CREATE;
-    if (cardman_cb)
-        cardman_cb(0, false);
-    for (size_t pos = 0; pos < card_size; pos += SEGMENT_SIZE) {
-        genblock(pos, flushbuf);
-
-        gc_dirty_lock();
-        psram_write_dma(pos, flushbuf, SEGMENT_SIZE, NULL);
-        psram_wait_for_dma();
-        gc_cardman_mark_segment_available(pos / SEGMENT_SIZE);
-        gc_dirty_unlock();
-    }
-    log(LOG_TRACE, "%s created empty PSRAM image... \n", __func__);
-}
-
-/* An existing image, read into PSRAM by gc_cardman_continue() */
-static void load_card(void) {
-    gc_cardman_fd = sd_open(open_path, O_RDWR);
-    if (gc_cardman_fd < 0)
-        fatal("cannot open card");
-
-    card_size = (uint32_t)sd_filesize(gc_cardman_fd);
-    switch (card_size) {
-        case 0x80000: // 0.5 MB / 4 MBit
-        case 0x100000: // 1 MB / 8 MBit
-        case 0x200000: // 2 MB / 16 MBit
-        case 0x400000: // 4 MB / 32 MBit
-        case 0x800000: // 8 MB / 64 MBit
-            break;
-        default:
-            sd_close(gc_cardman_fd);
-            gc_cardman_fd = -1;
-            fatal("invalid card size %u", card_size);
-    }
-
-    log(LOG_INFO, "reading card (%lu KB).... ", (uint32_t)(card_size / 1024));
-    cardman_operation = CARDMAN_OPEN;
-    if (cardman_cb)
-        cardman_cb(0, false);
-}
-
 void gc_cardman_open(void) {
+    char path[256];
+
     needs_update = false;
-    current_read_segment = 0;
-    priority_segment = -1;
-    memset(gc_available_segments, 0, sizeof(gc_available_segments));
 
     sd_init(false);
     ensuredirs();
-    resolve_card_path();
+
+    snprintf(path, sizeof(path), "%s/%s/%s-%d.raw", cardhome, folder_name, folder_name, card_chan);
     /* this is ok to do on every boot because it wouldn't update if the value is the same as currently stored */
     settings_set_gc_last_card((uint8_t)cardman_state, card_idx, card_chan, folder_name);
     update_encoding();
 
-    log(LOG_INFO, "Switching to card path = %s\n", open_path);
+    log(LOG_INFO, "Switching to card path = %s\n", path);
     gc_mc_data_interface_card_changed();
 
-    cardman_segments_done = 0;
-    cardprog_pos = 0;
-    if (sd_exists(open_path))
-        load_card();
-    else
-        create_card();
-    cardprog_start = time_us_64();
+    if (!sd_exists(path)) {
+        card_size = card_config_get_gc_cardsize(folder_name, folder_name) * 1024 * 1024 / 8;
+        if (card_size == 0U) {
+            card_size = settings_get_gc_cardsize() * 1024 * 1024 / 8;
+        }
+        cardman_operation = CARDMAN_CREATE;
+        gc_cardman_fd = sd_open(path, O_RDWR | O_CREAT | O_TRUNC);
+        cardman_segments_done = 0;
+        cardprog_pos = 0;
+
+        if (gc_cardman_fd < 0)
+            fatal("cannot open for creating new card (%s), size %d", path, card_size);
+
+        log(LOG_INFO, "create new image at %s... ", path);
+
+        if (cardman_cb)
+            cardman_cb(0, false);
+        // quickly generate and write an empty card into PSRAM so that it's immediately available, takes about ~0.6s
+        for (size_t pos = 0; pos < card_size; pos += SEGMENT_SIZE) {
+            genblock(pos, flushbuf);
+
+            gc_dirty_lock();
+            psram_write_dma(pos, flushbuf, SEGMENT_SIZE, NULL);
+            psram_wait_for_dma();
+            gc_cardman_mark_segment_available(pos / SEGMENT_SIZE);
+            gc_dirty_unlock();
+        }
+        log(LOG_TRACE, "%s created empty PSRAM image... \n", __func__);
+        cardprog_start = time_us_64();
+
+    } else {
+        gc_cardman_fd = sd_open(path, O_RDWR);
+        card_size = (uint32_t)sd_filesize(gc_cardman_fd);
+        switch (card_size) {
+            case 0x80000: // 0.5 MB / 4 MBit
+            case 0x100000: // 1 MB / 8 MBit
+            case 0x200000: // 2 MB / 16 MBit
+            case 0x400000: // 4 MB / 32 MBit
+            case 0x800000: // 8 MB / 64 MBit
+                break;
+            default:
+                sd_close(gc_cardman_fd);
+
+                fatal("invalid card size %u", card_size);
+        }
+
+        cardman_operation = CARDMAN_OPEN;
+        cardprog_pos = 0;
+        cardman_segments_done = 0;
+
+        if (gc_cardman_fd < 0)
+            fatal("cannot open card");
+
+        /* read 8 megs of card image */
+        log(LOG_INFO, "reading card (%lu KB).... ", (uint32_t)(card_size / 1024));
+        cardprog_start = time_us_64();
+        if (cardman_cb)
+            cardman_cb(0, false);
+    }
+
     segment_count = (int32_t)(card_size / SEGMENT_SIZE);
 
     log(LOG_INFO, "Open Finished!\n");
 }
 
-/* Core 1 has either exited or is waiting in SET_ACCESS_MODE. */
-bool gc_cardman_close(void) {
-    if (!open_path[0])
-        return true;
-
-    reopen_image();
-    if (gc_cardman_fd < 0 || !gc_mc_data_interface_flush() || !sd_sync_cache())
-        return false;
-
-    bool closed = sd_close(gc_cardman_fd) == 0;
+void gc_cardman_close(void) {
+    if (gc_cardman_fd < 0)
+        return;
+    gc_cardman_flush();
+    sd_close(gc_cardman_fd);
     gc_cardman_fd = -1;
-    if (!closed) {
-        reopen_image();
-        return false;
-    }
-
-    open_path[0] = '\0';
-    return true;
+    current_read_segment = 0;
+    priority_segment = -1;
+    memset(gc_available_segments, 0, sizeof(gc_available_segments));
 }
 
-bool gc_cardman_set_channel(uint16_t chan_num) {
+void gc_cardman_set_channel(uint16_t chan_num) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
-    if (chan_num < CHAN_MIN || chan_num > max_chan)
-        return false;
-    if (chan_num != card_chan) {
-        card_chan = chan_num;
+    if (chan_num != card_chan)
         needs_update = true;
+    if (chan_num <= max_chan && chan_num >= CHAN_MIN) {
+        card_chan = chan_num;
     }
-    return true;
+    snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
 }
 
 void gc_cardman_next_channel(void) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
-    int previous_chan = card_chan;
     card_chan += 1;
     if (card_chan > max_chan)
         card_chan = CHAN_MIN;
-    if (card_chan != previous_chan)
-        needs_update = true;
+    needs_update = true;
 }
 
 void gc_cardman_prev_channel(void) {
     uint8_t max_chan = card_config_get_max_channels(folder_name, folder_name);
-    int previous_chan = card_chan;
     card_chan -= 1;
-    if (card_chan < CHAN_MIN || card_chan > max_chan)
+    if (card_chan < CHAN_MIN)
         card_chan = max_chan;
-    if (card_chan != previous_chan)
-        needs_update = true;
+    needs_update = true;
 }
 
 
-bool gc_cardman_set_idx(uint16_t idx_num, uint16_t channel) {
-    if (idx_num < IDX_MIN || idx_num == UINT16_MAX)
-        return false;
-    char new_folder[MAX_FOLDER_NAME_LENGTH];
-    snprintf(new_folder, sizeof(new_folder), "Card%d", idx_num);
-    if (channel && channel > card_config_get_max_channels(new_folder, new_folder))
-        return false;
-    if (channel == 0)
-        channel = CHAN_MIN;
-
-    if (idx_num != card_idx || cardman_state != GC_CM_STATE_NORMAL || card_chan != channel) {
-        card_idx = idx_num;
-        card_chan = channel;
-        cardman_state = GC_CM_STATE_NORMAL;
-        strcpy(folder_name, new_folder);
+void gc_cardman_set_idx(uint16_t idx_num) {
+    if (idx_num != card_idx)
         needs_update = true;
+    if ((idx_num >= IDX_MIN) && (idx_num < UINT16_MAX)) {
+        card_idx = idx_num;
+        card_chan = CHAN_MIN;
     }
-    return true;
+    snprintf(folder_name, sizeof(folder_name), "Card%d", card_idx);
 }
 
 void gc_cardman_next_idx(void) {
@@ -713,31 +657,26 @@ int gc_cardman_get_channel(void) {
     return card_chan;
 }
 
-bool gc_cardman_set_gameid(const char *card_game_id, const char *region, uint16_t channel) {
-    if (!settings_get_gc_game_id() || !card_game_id[0])
-        return false;
+void gc_cardman_set_gameid(const char *const card_game_id, const char *const region) {
+    if (!settings_get_gc_game_id())
+        return;
 
-    char full_game_id[16];
-    char new_folder[MAX_FOLDER_NAME_LENGTH] = {};
-    snprintf(full_game_id, sizeof(full_game_id), "DL-DOL-%.4s-%s", card_game_id, region);
-    card_config_get_card_folder(full_game_id, new_folder, sizeof(new_folder));
-    if (!new_folder[0])
-        strcpy(new_folder, full_game_id);
-    if (channel && channel > card_config_get_max_channels(new_folder, new_folder))
-        return false;
-
-    log(LOG_TRACE, "Folder: %s\n", new_folder);
-    if (strcmp(new_folder, folder_name) != 0 || GC_CM_STATE_GAMEID != cardman_state) {
-        card_idx = GC_CARD_IDX_SPECIAL;
-        cardman_state = GC_CM_STATE_GAMEID;
-        card_chan = channel ? channel : CHAN_MIN;
-        strcpy(folder_name, new_folder);
-        needs_update = true;
-    } else if (channel && card_chan != channel) {
-        card_chan = channel;
-        needs_update = true;
+    char new_folder_name[MAX_FOLDER_NAME_LENGTH] = {};
+    if (card_game_id[0]) {
+        char full_game_id[16] = {0};
+        snprintf(full_game_id, sizeof(full_game_id), "DL-DOL-%c%c%c%c-%s", card_game_id[0], card_game_id[1], card_game_id[2], card_game_id[3], region);
+        card_config_get_card_folder(full_game_id, new_folder_name, sizeof(new_folder_name));
+        if (new_folder_name[0] == 0x00)
+            snprintf(new_folder_name, sizeof(new_folder_name), "DL-DOL-%c%c%c%c-%s", card_game_id[0], card_game_id[1], card_game_id[2], card_game_id[3], region);
+        log(LOG_TRACE, "Folder: %s\n", new_folder_name);
+        if ((strcmp(new_folder_name, folder_name) != 0) || (GC_CM_STATE_GAMEID != cardman_state)) {
+            card_idx = GC_CARD_IDX_SPECIAL;
+            cardman_state = GC_CM_STATE_GAMEID;
+            card_chan = CHAN_MIN;
+            memcpy(folder_name, new_folder_name, sizeof(folder_name));
+            needs_update = true;
+        }
     }
-    return true;
 }
 
 void gc_cardman_set_progress_cb(cardman_cb_t func) {
@@ -778,15 +717,26 @@ bool gc_cardman_needs_update(void) {
 }
 
 bool __time_critical_func(gc_cardman_is_accessible)(void) {
-    return open_path[0] != '\0';
+    return true;
 }
 
 bool gc_cardman_is_idle(void) {
     return cardman_operation == CARDMAN_IDLE;
 }
 
-void gc_cardman_request_reload(void) {
-    needs_update = true;
+bool gc_cardman_is_sd_mode(void) {
+    return cardman_operation == CARDMAN_SD;
+}
+
+void gc_cardman_set_sd_mode(bool sd_mode) {
+    if (sd_mode) {
+        gc_cardman_close();
+        sd_unmount();
+        cardman_operation = CARDMAN_SD;
+    } else {
+        sd_init(true);
+        needs_update = true;
+    }
 }
 
 void gc_cardman_init(void) {

@@ -4,8 +4,7 @@
 #include "SPI.h"
 
 #include "hardware/gpio.h"
-#include "hardware/timer.h"
-#include "pico.h"
+#include "pico/platform.h"
 
 extern "C" {
 #include "debug.h"
@@ -21,11 +20,10 @@ extern "C" {
 static SdFat sd;
 static File files[NUM_FILES + 1];
 static bool initialized = false;
-static bool mounted = false;
 
 extern "C" void sd_init(bool reinit) {
     if (reinit) {
-        mounted = sd.volumeBegin();
+        sd.volumeBegin();
         return;
     }
     if (!initialized) {
@@ -39,31 +37,16 @@ extern "C" void sd_init(bool reinit) {
 
 
         int ret = sd.begin(SdSpiConfig(SD_CS, DEDICATED_SPI, SD_BAUD, &SD_PERIPH));
-
         if (ret != 1) {
-            char text[128];
-            cid_t cid;
-            memset(&cid, 0, sizeof(cid));
-            sd.card()->readCID(&cid);
-            snprintf(text, sizeof(text),
-                "MID: 0x%02X    OEM-ID: %.2s\nPID: %.5s    R: %d.%d\nSN: 0x%08X  Date: %02d/%04d",
-                cid.mid,
-                cid.oid,
-                cid.pnm,
-                cid.prv_n, cid.prv_m,
-                cid.psn,
-                cid.mdt_month, 2000 + ((cid.mdt_year_high << 4) | cid.mdt_year_low));
-
             if (sd.sdErrorCode()) {
-                fatal("failed to mount the card\nSdError: 0x%02X,0x%02X\ncheck the card\n%s", sd.sdErrorCode(), sd.sdErrorData(), text);
+                fatal("failed to mount the card\nSdError: 0x%02X,0x%02X\ncheck the card", sd.sdErrorCode(), sd.sdErrorData());
             } else if (!sd.fatType()) {
                 fatal("failed to mount the card\ncheck the card is formatted correctly");
             } else {
-                fatal("failed to mount the card\nUNKNOWN\n%s", text);
+                fatal("failed to mount the card\nUNKNOWN");
             }
         }
         initialized = true;
-        mounted = true;
     }
 }
 
@@ -71,47 +54,7 @@ extern "C" void sd_unmount() {
     if (initialized) {
         sd_sync_cache();
         sd.end();
-        mounted = false;
     }
-}
-
-extern "C" bool sd_unmount_checked(void) {
-    if (!initialized) {
-        return true;
-    }
-
-    // Callers must close every file first. Do not invalidate the volume if a
-    // handle remains open or a cache/device sync fails.
-    for (size_t fd = 0; fd < NUM_FILES; ++fd) {
-        if (files[fd].isOpen()) {
-            return false;
-        }
-    }
-
-    if (!sd_sync_cache()) {
-        return false;
-    }
-
-    sd.end();
-    mounted = false;
-    return true;
-}
-
-extern "C" bool sd_remount(void) {
-    mounted = initialized && sd.card() && sd.volumeBegin();
-    return mounted;
-}
-
-extern "C" bool sd_is_mounted(void) {
-    return mounted;
-}
-
-extern "C" bool sd_sync_device(void) {
-    return initialized && sd.card() && sd.card()->syncDevice();
-}
-
-extern "C" uint32_t sd_sector_count(void) {
-    return initialized && sd.card() ? sd.card()->sectorCount() : 0;
 }
 
 void sdCsInit(SdCsPin_t pin) {
@@ -216,12 +159,6 @@ extern "C" int sd_filesize(int fd) {
     return files[fd].fileSize();
 }
 
-extern "C" uint64_t sd_filesize64(int fd) {
-    if (fd < 0 || fd >= NUM_FILES || !files[fd].isOpen())
-        return 0;
-    return files[fd].fileSize();
-}
-
 extern "C" int sd_rmdir(const char* path) {
     /* return 1 on error */
     return sd.rmdir(path) != true;
@@ -234,10 +171,10 @@ extern "C" int sd_remove(const char* path) {
 
 extern "C" int sd_iterate_dir(int dir, int it) {
     if (it == -1) {
-        for (it = 0; it < NUM_FILES && files[it].isOpen(); ++it) {}
+        for (it = 0; it < NUM_FILES; ++it)
+            if (!files[it].isOpen())
+                break;
     }
-    if (it < 0 || it >= NUM_FILES)
-        return -1;
     if (!files[it].openNext(&files[dir], O_RDONLY)) {
         it = -1;
     }
@@ -279,72 +216,14 @@ extern "C" bool sd_sync_cache(void) {
     if (!initialized) {
         return true;  // Nothing to sync
     }
-    if (!sd.card()) {
-        return false;
-    }
 
     // Sync all open files first
-    bool synced = true;
     for (size_t fd = 0; fd < NUM_FILES; ++fd) {
-        if (files[fd].isOpen() && !files[fd].sync())
-            synced = false;
+        if (files[fd].isOpen()) {
+            files[fd].sync();  // sync includes cache flush for the file
+        }
     }
 
     // Force card sync to ensure all writes are committed
-    return sd.card()->syncDevice() && synced;
-}
-
-static bool sd_wait_ready_timeout(uint32_t timeout_ms) {
-    if (!initialized || !sd.card()) {
-        return false;
-    }
-
-    const uint64_t start = time_us_64();
-    const uint64_t timeout_us = (uint64_t)timeout_ms * 1000;
-    while (sd.card()->isBusy()) {
-        if (time_us_64() - start >= timeout_us) {
-            return false;
-        }
-        tight_loop_contents();
-    }
-    return true;
-}
-
-extern "C" bool sd_read_sector_timeout(uint32_t sector, uint8_t* dst, uint32_t timeout_ms) {
-    return dst && sd_wait_ready_timeout(timeout_ms) && sd.card()->readSector(sector, dst);
-}
-
-extern "C" bool sd_write_sector_timeout(uint32_t sector, const uint8_t* src, uint32_t timeout_ms) {
-    return src && sd_wait_ready_timeout(timeout_ms) && sd.card()->writeSector(sector, src);
-}
-
-
-extern "C" sd_cid_t sd_get_CID(void) {
-    cid_t cid;
-    sd_cid_t out_cid;
-
-    if (sd.card()->readCID(&cid)) {
-        out_cid.psn = cid.psn;
-        out_cid.mid = cid.mid;
-        memcpy(out_cid.oid, cid.oid, 2);
-        memcpy(out_cid.pnm, cid.pnm, 5);
-        out_cid.prv = (cid.prv_n << 4) | cid.prv_m;
-        out_cid.mdt_month = cid.mdt_month;
-        out_cid.mdt_year_high = cid.mdt_year_high;
-        out_cid.mdt_year_low = cid.mdt_year_low;
-        out_cid.always1 = cid.always1;
-    } else {
-        memset(&out_cid, 0, sizeof(sd_cid_t));
-    }
-    return out_cid;
-}
-
-extern "C" bool sd_get_raw_cid(uint8_t out[16]) {
-    static_assert(sizeof(cid_t) == 16, "cid_t must be the raw CID register");
-    cid_t cid;
-    if (!sd.card()->readCID(&cid)) {
-        return false;
-    }
-    memcpy(out, &cid, sizeof(cid));
-    return true;
+    return sd.card()->syncDevice();
 }
