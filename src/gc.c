@@ -20,7 +20,6 @@
 
 static bool card_running; /* Core 1 runs the memory card emulation */
 static uint64_t stop_deadline;
-static bool stop_exiting; /* card_stop() asked the card off the bus */
 
 void gc_open_card(void) {
     gui_do_gc_card_switch();
@@ -82,31 +81,27 @@ void gc_card_init(void) {
     card_running = true;
 }
 
-/* Another mode was selected: true once the card is off the bus (unplugged
- * at a command boundary) and saved. Gives up after STOP_TIMEOUT_US, plugs the
- * card back in and selects memory card mode again. */
+/* Another mode was selected: true once the card is off the bus and saved.
+ * Waits up to STOP_TIMEOUT_US for the console to leave the card alone, or
+ * selects memory card mode again. */
 static bool card_stop(void) {
     if (!stop_deadline)
         stop_deadline = time_us_64() + STOP_TIMEOUT_US;
 
     /* Not during a card switch: it plugs the next card in itself */
-    if (gc_mmceman_storage_idle())
-        stop_exiting = true;
-    if (stop_exiting && gc_memory_card_exit()) {
+    if (gc_mmceman_storage_idle()) {
+        gc_memory_card_exit();
         if (gc_cardman_close()) {
             stop_deadline = 0;
-            stop_exiting = false;
             return true;
         }
         puts("ERR could not save the card");
+        gc_memory_card_enter();
     } else if (time_us_64() < stop_deadline) {
-        return false; /* the console is busy with the card: try again */
+        return false; /* try again */
     }
 
     stop_deadline = 0;
-    if (stop_exiting)
-        gc_memory_card_enter(); /* withdraws the exit */
-    stop_exiting = false;
     puts("ERR memory card busy or not saved, staying in memory card mode");
     const device_mode_t target = settings_get_mode(true);
     settings_set_mode(DEVICE_MODE_MC);
@@ -138,9 +133,6 @@ bool gc_card_task(void) {
 
     if (settings_get_mode(true) == DEVICE_MODE_MC) {
         stop_deadline = 0;
-        if (stop_exiting)
-            gc_memory_card_enter(); /* memory card mode selected again */
-        stop_exiting = false;
         return true;
     }
     return !card_stop();

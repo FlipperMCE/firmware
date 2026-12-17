@@ -17,10 +17,14 @@ typedef struct {
 typedef void (*gpio_irq_callback_t)(uint, uint32_t);
 typedef int dma_channel_config;
 typedef int critical_section_t;
+/* pio_qspi_dma_abort(); the tests do not cancel transfers */
+static struct { volatile uint32_t abort; } dma_hw_mock;
+#define dma_hw (&dma_hw_mock)
 
 #define __time_critical_func(name) name
 #define __no_inline_not_in_flash_func(name) name
 #define DPRINTF(...) ((void)0)
+#define QPRINTF(...) ((void)0)
 #define fatal(...) abort()
 #define PIN_GC_SEL 1
 #define PIN_GC_CLK 2
@@ -97,7 +101,8 @@ static mock_timer_t mock_timer;
 #define pio_sm_is_tx_fifo_full(...) false
 #define pio_restart_sm_mask(...) ((void)0)
 #define pio_encode_jmp(...) 0
-#define pio_sm_exec(...) ((void)0)
+static unsigned pio_execs;
+#define pio_sm_exec(...) ((void)pio_execs++)
 #define pio_sm_set_pindirs_with_mask(...) ((void)0)
 #define pio_sm_set_set_pins(...) ((void)0)
 #define pio_add_program(...) 0
@@ -151,6 +156,7 @@ static void gpio_set_irq_enabled(uint pin, uint32_t events, bool enabled);
 #define sleep_ms(...) ((void)0)
 #define multicore_lockout_victim_init() ((void)0)
 #define multicore_reset_core1() ((void)0)
+#define watchdog_reboot(...) abort()
 #define multicore_launch_core1(...) ((void)0)
 #define gc_dirty_task() ((void)0)
 #define gc_dirty_init() ((void)0)

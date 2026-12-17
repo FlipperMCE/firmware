@@ -140,7 +140,8 @@ void __time_critical_func(gc_mmceman_block_cancel)(void) {
     critical_section_exit(&sd_ops_crit);
 }
 
-static void gc_mmceman_block_read_task(void) {
+static bool gc_mmceman_block_read_task(void) {
+    bool served = false;
     for (int i = 0; i < 2; i++) {
         sd_read_op_t *op = &sd_read_ops[i];
         critical_section_enter_blocking(&sd_ops_crit);
@@ -153,6 +154,7 @@ static void gc_mmceman_block_read_task(void) {
         critical_section_exit(&sd_ops_crit);
 
         bool read = sd_read_sector_timeout(block_num, op->buffer, SD_BLOCK_TIMEOUT_MS);
+        served = true;
 
         if (read)
             block_status.blocks_read++;
@@ -165,15 +167,16 @@ static void gc_mmceman_block_read_task(void) {
             op->state = read ? SD_OP_READY : SD_OP_FAILED;
         critical_section_exit(&sd_ops_crit);
     }
+    return served;
 }
 
-static void gc_mmceman_block_write_task(void) {
+static bool gc_mmceman_block_write_task(void) {
     critical_section_enter_blocking(&sd_ops_crit);
     bool requested = sd_write_op.requested;
     uint32_t block_num = sd_write_op.block_num;
     critical_section_exit(&sd_ops_crit);
     if (!requested)
-        return;
+        return false;
 
     bool written = sd_write_sector_timeout(block_num, sd_write_buffer, SD_BLOCK_TIMEOUT_MS);
     if (written)
@@ -190,11 +193,12 @@ static void gc_mmceman_block_write_task(void) {
     sd_write_op.requested = false;
     sd_write_op.result = written ? 1 : -1;
     critical_section_exit(&sd_ops_crit);
+    return true;
 }
 
-void gc_mmceman_block_task(void) {
-    gc_mmceman_block_read_task();
-    gc_mmceman_block_write_task();
+bool gc_mmceman_block_task(void) {
+    const bool read = gc_mmceman_block_read_task();
+    return gc_mmceman_block_write_task() || read;
 }
 
 void gc_mmceman_block_get_status(gc_mmceman_block_status_t *status) {

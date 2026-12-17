@@ -14,13 +14,14 @@ target_link_libraries(gc_card INTERFACE
     flippermce_common
     flippermce_gui
     game_db
-    psram
+    mce_psram
     sd_fat
     pico_stdlib
     pico_multicore
     hardware_sync
     hardware_pio
-    hardware_dma)
+    hardware_dma
+    hardware_watchdog)
 
 configure_file(card_emu/gc_mc_spi.pio ${CMAKE_CURRENT_BINARY_DIR}/gc_mc_spi.pio)
 pico_generate_pio_header(gc_card ${CMAKE_CURRENT_BINARY_DIR}/gc_mc_spi.pio)

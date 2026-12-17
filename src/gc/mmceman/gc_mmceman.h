@@ -50,7 +50,8 @@ static inline void gc_mmceman_ack(void) {
 
 void gc_mmceman_task(void);
 
-/* No card or MMCE operation in progress */
+/* No card operation in progress. An MMCE read may be: gc_memory_card_exit()
+ * lets it finish. */
 bool gc_mmceman_storage_idle(void);
 /* Core 0 card selection (serial commands), straight through the card manager
  * instead of the EXI mailbox. Only while ready: storage idle, no button held. */
