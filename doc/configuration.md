@@ -98,7 +98,17 @@ The mapping is defined in `.flippermce/Game2Folder.ini`:
 
 ```ini
 [GC]
-GT4P=FolderName
+DL-DOL-GT4P-USA=FolderName
+```
+
+The key is the game ID folder name of the card, `DL-DOL-<ID>-<REGION>` (see [Game ID switching](features.md#game-id-switching)). Several keys can point at the same folder, for example a game and its bonus discs that read its save data:
+
+```ini
+[GC]
+# Pokémon Colosseum (JPN) and its Celebi bonus discs
+DL-DOL-GC6J-JPN=PKMN_Col_JPN
+DL-DOL-PCKJ-JPN=PKMN_Col_JPN
+DL-DOL-PCSJ-JPN=PKMN_Col_JPN
 ```
 
 *Note: Long folder names may not be displayed correctly and may cause stuttering in MMCE games due to scrolling.*

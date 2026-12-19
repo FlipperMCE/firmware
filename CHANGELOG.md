@@ -22,6 +22,9 @@
 - Fixed FlipperMCE freezing when opening the display contrast setting: the display ran out of memory for the page.
 - Fixed settings changed while the microSD is in use by a gecko mode or exclusive MMCE being lost: they are written to `settings.ini` once FlipperMCE has the microSD back.
 - Fixed unnecessary card reloads when changing channels on a single-channel card.
+- Fixed `settings.ini` changing `Encoding` when Game ID or Card Restore was changed: it was written from the Game ID flag, and `JAP` was read back inverted.
+- Fixed sector erases above the first two sectors of a card being skipped while the console was told they succeeded, which made titles that rewrite the whole card (Pokémon Box) fail to save. Erases outside the card now report an error.
+- Documented the `DL-DOL-<ID>-<REGION>` keys of the Game2Folder mapping.
 - Fixed new card image creation seeking to an incorrect offset.
 - Fixed USB Gecko Mode not being detected by current libogc2 programs while data from the computer was waiting, and `usb_flush()` stopping early.
 - Fixed switching straight between SDGecko Mode and USB Gecko Mode, which showed "Busy".
