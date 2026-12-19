@@ -28,7 +28,7 @@
 #define SETUP_HOLD_US 50000u
 
 /* FTDI vendor requests that need an answer or tell something; the others
- * (reset and purge, baud rate, data format, flow control, event characters,
+ * (baud rate, data format, flow control, event characters,
  * bit mode, EEPROM writes) have nothing to change here and are acknowledged. */
 enum {
     REQ_RESET = 0x00, /* reset, purge RX, purge TX */
@@ -128,8 +128,7 @@ static struct {
     uint8_t ep_in, ep_out; /* 0 while not configured */
     bool in_busy, out_busy;
     bool status_due;        /* last transfer ended with a full packet */
-    bool dtr_known, dtr;    /* the host drives DTR (a tty: set while open) */
-    bool opened;            /* reset or purge since DTR last went low (D2XX) */
+    enum { DETECT_BY_READ, DTR_HIGH, DTR_LOW } connection;
     uint64_t hold_until_us; /* no data before: the host is setting up */
     uint8_t latency_ms;
     uint16_t in_len, in_payload;
@@ -181,10 +180,10 @@ static uint16_t usb_ftdi_drv_open(uint8_t rhport, tusb_desc_interface_t const *i
 
 static bool usb_ftdi_drv_xfer(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
     (void)rhport;
-    (void)result;
     if (ep_addr == st.ep_in) {
         st.in_busy = false;
-        st.in_done_us = time_us_64();
+        if (result == XFER_RESULT_SUCCESS && xferred_bytes)
+            st.in_done_us = time_us_64();
         return true;
     }
     if (ep_addr == st.ep_out) {
@@ -208,14 +207,15 @@ static bool usb_ftdi_control(uint8_t rhport, uint8_t stage, tusb_control_request
         if (request->bRequest == REQ_SET_LATENCY)
             st.latency_ms = (uint8_t)request->wValue ? (uint8_t)request->wValue : 1;
         st.hold_until_us = time_us_64() + SETUP_HOLD_US;
-        if (request->bRequest == REQ_RESET)
-            st.opened = true;
-        if (request->bRequest == REQ_MODEM_CTRL && (request->wValue & 0x0100)) {
-            st.dtr_known = true;
-            st.dtr = request->wValue & 1;
-            if (!st.dtr)
-                st.opened = false;
+        if (request->bRequest == REQ_RESET && request->wValue <= 2) {
+            /* D2XX clients such as swissserver reset or purge on open and
+             * may leave DTR low. Require a new IN completion after setup. */
+            st.in_done_us = 0;
+            if (st.connection != DTR_HIGH)
+                st.connection = DETECT_BY_READ;
         }
+        if (request->bRequest == REQ_MODEM_CTRL && (request->wValue & 0x0100))
+            st.connection = (request->wValue & 1) ? DTR_HIGH : DTR_LOW;
         return tud_control_status(rhport, request);
     }
 
@@ -247,20 +247,16 @@ static bool usb_ftdi_control(uint8_t rhport, uint8_t stage, tusb_control_request
 
 /* ------------------------------------------------------------ byte stream */
 
-/* A tty driver (macOS, Linux) keeps reading while the port is closed, but
- * sets DTR only while it is open. Without DTR, as with D2XX: someone reads.
- * The Windows driver drops DTR when the device is plugged in and D2XX never
- * raises it, so DTR low counts as closed only until a program resets or
- * purges the device, as D2XX programs do after opening it. */
+/* A tty driver can poll while closed, so honor explicit DTR changes.
+ * Before the first DTR request or after reset/purge with DTR low, recent
+ * reads are our best indication that a program is listening. */
 static bool usb_ftdi_connected(void) {
     if (!st.ep_in)
         return false;
-    if (st.dtr_known && st.dtr)
-        return true;
-    if (st.dtr_known && !st.opened)
-        return false;
+    if (st.connection != DETECT_BY_READ)
+        return st.connection == DTR_HIGH;
     const uint64_t window = (2u * st.latency_ms + 100u) * 1000u;
-    return st.ep_in && st.in_done_us && time_us_64() - st.in_done_us < window;
+    return st.in_done_us && time_us_64() - st.in_done_us < window;
 }
 
 static uint32_t usb_ftdi_write_available(void) {

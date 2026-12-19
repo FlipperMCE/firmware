@@ -27,6 +27,6 @@ void usb_ftdi_restart_transfer(uint8_t ep);
 bool usb_ftdi_load(void);
 bool usb_ftdi_available(void);
 
-/* The byte stream for usb_gecko.h. Connected: a program on the computer has
- * the port open (DTR), or reads it if DTR is unused. */
+/* The byte stream for usb_gecko.h. Connection is inferred from DTR or
+ * recent reads when DTR is unused or a reset/purge overrides low DTR. */
 extern const usb_gecko_port_t usb_ftdi_port;
