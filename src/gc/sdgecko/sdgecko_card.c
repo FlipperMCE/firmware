@@ -19,6 +19,10 @@
  * Host behaviour this relies on (libogc2 sdgecko.c, Swiss sdgecko/sd.c):
  *  - MOSI is 0xFF while the host reads, so command starts are unambiguous.
  *  - R1 and the 0xFE data token are polled, so response latency is free.
+ *  - A command is sent within one selection.
+ *  - An EXI ID probe (0x00 0x00, then 4 bytes read, at 1 MHz) comes before the
+ *    card is mounted, also after the console was switched off in the middle of
+ *    a read. An SD Gecko loses its power then; FlipperMCE may not.
  *  - In slot A, clocks for other devices on EXI channel 0 also reach the
  *    writer. They consume MISO bytes just as they would from a real card, so
  *    the host must not interleave them with a pending response (libogc2 and
@@ -77,6 +81,7 @@ static bool app_cmd;
 static bool crc_enabled;
 static uint8_t cmd_buf[6];
 static uint8_t cmd_len;
+static volatile bool id_probed; /* realign the writer on the next deselect */
 
 /* Active read */
 static bool reading;
@@ -136,33 +141,41 @@ static inline void __time_critical_func(writer_realign)(void) {
 
 /*
  * CS rising edge. The host deselects on a byte boundary, so this is where
- * stray state is cleaned up: a partial MOSI byte, a token search that sampled
- * just before the deselect, a writer that lost its byte alignment (the
- * receiver took a command for a token, or the host abandoned a data block).
+ * stray state is cleaned up: a token search that sampled just before the
+ * deselect, a writer that lost its byte alignment (the receiver took a command
+ * for a token, or the host abandoned a data block).
  * All of it is only safe while no clock has followed the deselect: hosts
  * often select again or read CS-less within a few hundred ns, and the IRQ can
  * be later than that. sdg_cswatch tells; otherwise the edge is left alone.
+ * The host may start clocking right after that check, too, so a deselect with
+ * nothing to clean up must not touch the state machines at all.
  */
 static void __time_critical_func(cs_irq_handler)(void) {
     const uint32_t events = GPIO_IRQ_EDGE_RISE;
     iobank0_hw->intr[PIN_GC_SEL / 8] = events << (4 * (PIN_GC_SEL % 8));
     sdg_stats.deselects = sdg_stats.deselects + 1;
+    const bool probed = id_probed;
+    id_probed = false;
 
+    /* Read the writer first: its position only counts if the watch then still
+     * shows that no clock has followed the deselect. */
+    const uint pc = writer_pc();
     if (pio_sm_get_pc(SDG_PIO_IN, cswatch_sm) != cswatch_offset + sdg_cswatch_offset_idle)
         return; /* the host is already clocking again */
 
-    pio_sm_set_enabled(SDG_PIO_IN, reader_sm, false);
-    pio_sm_restart(SDG_PIO_IN, reader_sm);
-    pio_sm_exec(SDG_PIO_IN, reader_sm, pio_encode_jmp(reader_offset));
-    pio_sm_set_enabled(SDG_PIO_IN, reader_sm, true);
+    /* After an ID probe: drop a partial MOSI byte ("mov isr, null" also clears
+     * the shift count) and start the writer on a new byte even if it seems to
+     * be at a boundary: it waits for the clock there and within a byte alike.
+     * Both are left over when the console was switched off within a byte. */
+    if (probed)
+        pio_sm_exec(SDG_PIO_IN, reader_sm, pio_encode_mov(pio_isr, pio_null));
 
-    const uint pc = writer_pc();
     if (pc >= pc_wrx && pc < pc_wrx_bit0) {
         writer_exec(pio_encode_jmp(pc_wrx));      /* token search: start over */
     } else if (pc >= pc_wrx_bit0 && pc < pc_stop) {
         writer_exec(pio_encode_mov(pio_x, pio_null)); /* abandoned data block */
         writer_realign();
-    } else if (!writer_in_receiver(pc) && pc != pc_boundary) {
+    } else if (!writer_in_receiver(pc) && (probed || pc != pc_boundary)) {
         writer_realign();                         /* byte loop mid-byte */
     }
 }
@@ -626,6 +639,18 @@ respond_buf:
     tx_start(resp, n);
 }
 
+/*
+ * EXI ID probe: the host looks for a card, so nothing it started before
+ * counts any more. The ID has to read 0xFFFFFFFF; what is left of a read
+ * would be taken for another device.
+ */
+static void __time_critical_func(id_probe)(void) {
+    if (tx_pending())
+        tx_flush();
+    read_stop();
+    id_probed = true;
+}
+
 static inline void __time_critical_func(rx_byte)(uint8_t b) {
     if (wr_state == WR_TOKEN && cmd_len == 0) {
         if (b == (wr_multi ? SDG_TOKEN_MULTI : SDG_TOKEN_START)) {
@@ -638,8 +663,10 @@ static inline void __time_critical_func(rx_byte)(uint8_t b) {
         }
     }
     if (cmd_len == 0) {
+        if (b == 0x00 && wr_state == WR_IDLE)
+            id_probe();
         if ((b & 0xC0u) != 0x40u)
-            return; /* 0xFF filler or data echo */
+            return; /* 0xFF filler */
         cmd_buf[0] = b;
         cmd_len = 1;
         return;
@@ -657,10 +684,13 @@ static inline void __time_critical_func(core1_step)(void) {
         write_data_service(); /* the RX FIFO belongs to rx_dma meanwhile */
         return;
     }
+    const bool deselected = gpio_get(PIN_GC_SEL); /* before the FIFO check */
     if (!pio_sm_is_rx_fifo_empty(SDG_PIO_IN, reader_sm)) {
         rx_byte((uint8_t)pio_sm_get(SDG_PIO_IN, reader_sm));
         return;
     }
+    if (deselected)
+        cmd_len = 0; /* the rest of a cut-off command never comes */
     if (wr_state == WR_COMMIT)
         write_commit_service();
     read_service();
@@ -745,6 +775,7 @@ static void core1_init(void) {
     app_cmd = false;
     crc_enabled = false;
     cmd_len = 0;
+    id_probed = false;
     reading = holding = false;
     read_gen = 0;
     wr_state = WR_IDLE;
